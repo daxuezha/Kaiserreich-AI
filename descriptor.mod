@@ -5,6 +5,8 @@ dependencies={
 tags={
 	"Kaiserreich"
 	"AI Enhance"
+	"Gameplay"
+	"Balance"
 }
 picture="thumbnail.png"
 name="Kaiserreich AI"

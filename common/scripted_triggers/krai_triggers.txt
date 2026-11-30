@@ -1,0 +1,147 @@
+##############################################################################
+# KRAI 2WK Narrative AI - Scripted Triggers（判定辅助）
+# 文件：common/scripted_triggers/krai_triggers.txt（I2，ch09 §3）
+##############################################################################
+# 用途：
+#   定义 KRAI 全部阵营/范围判定 scripted trigger，供 krai_effects.txt（I6）
+#   与 krai_decisions.txt（I8）引用。本文件只做判定，不含任何效果。
+#
+# 裁决依据（_agent_buffer/03_裁决记录_R1R2_v2.8执行令.md · Q2）：
+#   1. 阵营判定唯一标准 = 当前所在 faction（不看意识形态、不看 original_tag 成员身份）。
+#   2. INT / ENT 全禁（作国家 scope 使用）——KR common/country_tags/ 无此二 tag，
+#      属幻影 tag，相关分支恒假；本文件不出现任何 INT/ENT scope。
+#   3. 阵营代表国一律由 faction_leader 动态获取；领袖锚点（GER/FRA/ENG/IMP/NFA/RUS）
+#      为 KR 真实 tag（已抽查 1521695605/common/country_tags/00_countries.txt）。
+#   4. KRAI 对 KR 原有阵营体系零修改：本文件只读 faction，不写任何阵营相关状态。
+#
+# 判定顺序契约（供 I6/I8 调用时遵守，先命中先归属；ch09 §2.1 骨架固定顺序）：
+#   东欧缓冲（krai_is_east_buffer）→ 帝国公约（krai_is_ger_bloc）
+#   → 国际（krai_is_int_bloc）→ 协约国（krai_is_ent_bloc）→ 俄罗斯（krai_is_rus_bloc）
+#   调用方（I6 krai_apply_country_modifiers）必须按此顺序书写 if/else_if 判定链；
+#   本文件内 trigger 的定义顺序不影响判定结果。
+#
+# 本文件定义的 trigger 名清单（I6/I8 对接契约，共 6 个）：
+#   krai_is_relevant_country  KRAI 管辖国家（25 个 KR 真实 tag，TUR 已按 M8 移除）
+#   krai_is_east_buffer       东欧缓冲带（UKR/BAT/POL/BLR/LIT，只拿防御类修正）
+#   krai_is_ger_bloc          帝国公约阵营（faction 领袖 = GER）
+#   krai_is_int_bloc          第三国际阵营（faction 领袖 = FRA 或 ENG）
+#   krai_is_ent_bloc          协约国阵营（faction 领袖 = IMP 或 NFA）
+#   krai_is_rus_bloc          俄罗斯阵营（RUS 本国未入阵营，或 RUS 任领袖的阵营成员）
+#
+# 语法核实（官方文档实查 + vanilla/KR 实证，禁止凭记忆造名）：
+#   original_tag    triggers_documentation.md:7061（COUNTRY scope）
+#   is_in_faction   triggers_documentation.md:5764（COUNTRY scope，yes/no；
+#                   is_in_faction = no 实证：vanilla ai_strategy/GER.txt:2494）
+#   faction_leader  dynamic_variables_documentation.md:350（event target：本国
+#                   所在阵营的领袖；KR 实证：AI_scripted_triggers.txt:1139）
+##############################################################################
+
+# ============ KRAI 管辖范围（ch09 §2.2 骨架，25 个 KR 真实 tag） ============
+# KRAI 修正施加的对象国家（全部经 00_countries.txt 抽查存在）。
+# v2.8：TUR 已从列表移除（M8 修复）——ch08 §8 明确奥斯曼不干预，
+# 不进入修正施加范围；KR 唯一奥斯曼 tag 为 TUR（00_countries.txt:13）。
+# 注意：本清单只圈定「KRAI 管不管」，不决定阵营归属；阵营归属一律走下方 bloc 判定。
+krai_is_relevant_country = {
+	OR = {
+		original_tag = GER
+		original_tag = FRA
+		original_tag = ENG
+		original_tag = RUS
+		original_tag = IMP
+		original_tag = NFA
+		original_tag = AST
+		original_tag = SAF
+		original_tag = UKR
+		original_tag = SRI
+		original_tag = BAT
+		original_tag = POL
+		original_tag = BLR
+		original_tag = LIT
+		original_tag = AUS
+		original_tag = HUN
+		original_tag = SER
+		original_tag = ROM
+		original_tag = BUL
+		original_tag = GRE
+		original_tag = SPA
+		original_tag = ITA
+		original_tag = HOL
+		original_tag = BEL
+		original_tag = SWI
+	}
+}
+
+# ============ 东欧缓冲带（判定链第 1 优先级，Q10 修复） ============
+# 帝国公约的东方缓冲带（挡俄国）。命中本判定的国家在任何阶段只允许拿防御类修正
+# （krai_dm_defend），严禁 krai_dm_blitz / krai_dm_counter / krai_dm_overstretch
+# 等一切进攻/扩张类修正（ch08 §7.2 修正分配表）。
+# 说明：缓冲带是地理身份而非阵营身份，故按骨架用 original_tag 固定列表；
+# 该国最终归属哪条修正分支仍由调用方判定链顺序决定（缓冲优先于阵营主线）。
+krai_is_east_buffer = {
+	OR = {
+		original_tag = UKR
+		original_tag = BAT
+		original_tag = POL
+		original_tag = BLR
+		original_tag = LIT
+	}
+}
+
+# ============ 阵营判定（Q2：唯一标准 = 当前所在 faction） ============
+# 设计要点（ch09 §2.2）：
+#   1. 不看意识形态、不用「original_tag = FRA ⇒ 国际」这类成员身份写死
+#      （v2.7 边界 bug 来源）；original_tag 只出现在「阵营领袖锚点」上。
+#   2. 成员身份完全由「当前 faction」决定：换阵营的国家下次刷新自动重新归属
+#      （「ENT 解放的英国误判为国际」「SRI 靠宽松分支兜底」两个边界错误随之消灭）。
+#   3. 每个 bloc 判定都先查 is_in_faction = yes，再进入 faction_leader 作用域：
+#      faction_leader 是「本国所在阵营领袖」的 event target，
+#      先守卫可避免对未入阵营的国家取无效 event target。
+#   4. 领袖锚点（GER/FRA/ENG/IMP/NFA/RUS）均为 KR 真实 tag，写前已抽查确认。
+
+# 帝国公约（Reichspakt）：领袖锚点 = GER（德国，00_countries.txt:10）
+krai_is_ger_bloc = {
+	is_in_faction = yes
+	faction_leader = { original_tag = GER }
+}
+
+# 第三国际：领袖锚点 = FRA（法国，:8）或 ENG（英国，:9）
+# （FRA/ENG 是「领袖锚点」而非成员身份：成员是谁只看当前 faction）
+krai_is_int_bloc = {
+	is_in_faction = yes
+	faction_leader = {
+		OR = {
+			original_tag = FRA
+			original_tag = ENG
+		}
+	}
+}
+
+# 协约国（Entente）：领袖锚点 = IMP（加拿大，:6）或 NFA（民族法国，:7）
+krai_is_ent_bloc = {
+	is_in_faction = yes
+	faction_leader = {
+		OR = {
+			original_tag = IMP
+			original_tag = NFA
+		}
+	}
+}
+
+# 俄罗斯：RUS 本国（未加入任何阵营时），或 RUS 任领袖的阵营（莫斯科协定）的成员
+# （含 RUS 自组阵营的情形——此时第二分支由 RUS 自己命中）。
+# RUS 加入其他阵营 → 本判定不命中，由判定链更上方的对应阵营 trigger 接管
+# （ch08 §4.4：加入国际/帝国公约/协约国 → 按对应阵营成员统一处理）。
+# 骨架注释「RUS 本国（未入他国阵营时）」已落实为 is_in_faction = no 守卫，
+# 使本 trigger 单独调用时语义同样正确，不依赖调用方判定链顺序兜底。
+krai_is_rus_bloc = {
+	OR = {
+		AND = {
+			original_tag = RUS
+			is_in_faction = no
+		}
+		AND = {
+			is_in_faction = yes
+			faction_leader = { original_tag = RUS }
+		}
+	}
+}

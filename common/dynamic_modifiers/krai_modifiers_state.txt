@@ -1,0 +1,229 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 州级动态修正（STATE 级 dynamic_modifier）
+# 文件：common/dynamic_modifiers/krai_modifiers_state.txt（I4，ch09 §3）
+##############################################################################
+# 用途：
+#   定义 KRAI 全部州级（地块层）动态修正。本文件只做定义，不做施加/清理——
+#   施加与清理由 krai_effects.txt（I6）的地块修正重建链承担：
+#     · 全量重建：krai_rebuild_state_mods（调度器模块，间隔变量
+#       krai_interval_state_mods，默认 90 天；阶段切换时随 krai_refresh_all 全量重建）
+#     · 单州重建：krai_apply_state_modifiers（on_state_control_changed →
+#       krai_on_state_changed 调用，幂等：先 remove_dynamic_modifier 后加）
+#   施加一律用 STATE 级 add_dynamic_modifier（ch04 §2.1 方案 A，唯一可回退路径；
+#   坑 K15：remove_state_modifier 不存在，add_state_modifier 全 mod 禁用）。
+#
+# 对外契约（供 I6 施加/清理链引用）—— modifier 全名清单，共 12 个：
+#   krai_state_paris_fortress     州 16   Île de France（巴黎要塞）
+#   krai_state_picardy_gateway    州 24   Picardy（巴黎门户，易攻难守）
+#   krai_state_flanders_mud       州 6    Flanders（佛兰德泥泞）
+#   krai_state_alsace_grind       州 28   Alsace-Lorraine（阿尔萨斯绞肉机）
+#   krai_state_ruhr_industry      州 51/781 Rhineland（鲁尔工业，enable 检查 GER 控制）
+#   krai_state_berlin_laststand   州 64   Brandenburg（柏林最后防线）
+#   krai_state_london_laststand   州 126  Greater London（伦敦围城）
+#   krai_state_moscow_fortress    州 219  Moscow（莫斯科城外）
+#   krai_state_petrograd          州 195  Petrograd（彼得格勒，同莫斯科略弱）
+#   krai_state_warsaw             州 10   Warsaw（华沙）
+#   krai_state_silesia_industry   州 67   Upper Silesia（西里西亚工业区）
+#   krai_state_occupied           关键占领州通用（占领成本；ch10 F12 验收对象）
+#   注意：modifier 定义与州 ID 解耦（本文件不出现州 ID 硬编码）；
+#   「哪个州挂哪个修正」由 I6 的重建链按上表对应关系施加。
+#
+# 变量插值契约（与国家级 krai_modifiers_country.txt 风格统一，ch03 §2.3）：
+#   · 语法：krai_v_<名>_<项>?默认值（KR 实证：generic_development_efforts_var?0.1）；
+#   · 默认值 = 该项基准值——I6 未写入变量时按标准强度生效，不会失控归零；
+#   · 变量挂在「州」scope（ch04 §2.2.1 推荐写法一：add_dynamic_modifier 不带
+#     scope 参数，变量从州自身读取）。I6 重建链负责在施加前按州写入同名变量；
+#     禁止把本表变量混入国家级系数链（krai_compute_coefficients 按国执行的
+#     连乘链，变量 scope 不同，混用会读到 0）。
+#   · 州级 _for_controller token 全集仅 6 个（modifiers_documentation.md 实查）：
+#     army_speed_factor_ / attrition_ / disable_strategic_redeployment_ /
+#     equipment_capture_ / equipment_capture_factor_ / local_supplies_；
+#     本文件只使用其中 army_speed_factor / attrition 两个后缀。
+#
+# enable 自失效契约（ch15 §2.1.1 硬规则：所有 KRAI 修正必须带自我失效条件）：
+#   · 全部修正带 enable = { 0 < global.krai_phase < 5 }：阶段机回到 0
+#     （ch12 手动重置）或进入 5（战后 / 2WK 结束全局捷径）时自动失效，
+#     残留 modifier 不产生任何效果；
+#   · _for_controller 类惩罚「跟着控制者走」是有意设计（ch04 §2.3：这片土地
+#     对占领者不友好），故战场类修正的 enable 不检查控制者；
+#   · 例外：krai_state_ruhr_industry 按 ch08 §1.3「被占领则失效」追加
+#     is_controlled_by = GER。
+#
+# token 验证（modifiers_documentation.md 实查 + vanilla/KR 实证，逐项 grep）：
+#   army_speed_factor_for_controller  文档在列；实证 vanilla 0_dynamic_modifiers.txt
+#                                     skirmishes_against_imro（州级动态修正先例）
+#   attrition_for_controller          同上
+#   local_supplies / local_org_regain / local_manpower / local_factories /
+#   state_production_speed_buildings_factor / state_resources_factor /
+#   resistance_growth / resistance_target  文档在列（ch04 §2.2 已核实表全量收录）
+#   breakthrough_factor               文档在列；州级挂载无直接先例（原注
+#                                     POL_anti_soviet_offensive 实为 COUNTRY
+#                                     scope 施加，R4_A1 P2-4 更正）。同构推定
+#                                     依据：attacker_modifier + army 类 token 的
+#                                     州级先例 = unplanned_offensive
+#                                     （0_dynamic_modifiers.txt:427，SPR.txt:11690
+#                                     州 scope 移除实证）；I15 实测 Picardy 验证
+#   attacker_modifier                 vanilla 0_dynamic_modifiers.txt 头部注释
+#                                     （unplanned_offensive 实证）
+#   check_variable                    triggers_documentation.md（Supported Scopes: any，
+#                                     state scope 可读 global.* 变量）
+#   is_controlled_by                  STATE scope 触发器（vanilla decisions/POL.txt
+#                                     target_trigger 实证）
+#   icon                              GFX_modifiers_generic_construction
+#                                     （vanilla countrystateview.gfx:951 在列；
+#                                     KR NFA dynamic_modifiers 同用）
+##############################################################################
+
+# ============ 西线（ch04 §2.3 / ch08 §1~§3） ============
+
+# 巴黎要塞 —— 州 16 Île de France（ch04 §2.3：攻方移速 -0.3、损耗 +0.1；
+# 守方堑壕加成是国家级修正（max_dig_in +1 级，不参与插值），由 I6 承载，不在本文件）
+krai_state_paris_fortress = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	army_speed_factor_for_controller = krai_v_paris_speed?-0.30
+	attrition_for_controller = krai_v_paris_attr?0.10
+}
+
+# 巴黎门户 —— 州 24 Picardy（ch08 §2.3：攻方突破 +0.1，易攻难守；
+# attacker_modifier = yes 让效果作用于从州外进攻该州的师——ch04 §2.2 注：
+# 州级动态修正可用的「攻方」近似表达，攻方定向无更精确 token）
+krai_state_picardy_gateway = {
+	icon = GFX_modifiers_generic_construction
+	attacker_modifier = yes
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	breakthrough_factor = krai_v_picardy_bt?0.10
+}
+
+# 佛兰德泥泞 —— 州 6 Flanders（ch04 §2.3：移速 -0.2、损耗 +0.1）
+krai_state_flanders_mud = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	army_speed_factor_for_controller = krai_v_flanders_speed?-0.20
+	attrition_for_controller = krai_v_flanders_attr?0.10
+}
+
+# 阿尔萨斯绞肉机 —— 州 28 Alsace-Lorraine（ch04 §2.3：损耗 +0.15、补给 -0.3）
+krai_state_alsace_grind = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	attrition_for_controller = krai_v_alsace_attr?0.15
+	local_supplies = krai_v_alsace_supply?-0.30
+}
+
+# 鲁尔工业 —— 州 51/781 Rhineland（ch08 §1.3：民工 +0.15，「被占领则失效」；
+# 州级无「民工百分比」token（modifiers_documentation.md 实查）→ 用绝对值
+# local_factories（默认 +1）近似「+0.15 民工」，另配建造速度 +0.15 表达工业强化）
+krai_state_ruhr_industry = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+		is_controlled_by = GER
+	}
+	local_factories = krai_v_ruhr_civ?1
+	state_production_speed_buildings_factor = krai_v_ruhr_build?0.15
+}
+
+# ============ 中线与本土（ch04 §2.3 / ch08 §3） ============
+
+# 柏林最后防线 —— 州 64 Brandenburg（ch04 §2.3：州级损耗 +0.2；
+# 守方 army_core_defence_factor +0.2 为国家级修正，由 I6 承载，不在本文件）
+krai_state_berlin_laststand = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	attrition_for_controller = krai_v_berlin_attr?0.20
+}
+
+# 伦敦围城 —— 州 126 Greater London（ch08 §3.3：伦敦围城，未给数值；
+# 基准为自拟（守方组织度恢复 +0.15、攻方围城损耗 +0.15），移交 I18 调优）
+krai_state_london_laststand = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	local_org_regain = krai_v_london_org?0.15
+	attrition_for_controller = krai_v_london_attr?0.15
+}
+
+# 华沙 —— 州 10 Warsaw（ch04 §2.3：攻方突破无用 → 用补给 -0.2 拖慢；
+# ch08 §4.3：攻方补给 -0.2，两章一致）
+krai_state_warsaw = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	local_supplies = krai_v_warsaw_supply?-0.20
+}
+
+# 西里西亚工业区 —— 州 67 Upper Silesia（ch08 §4.3 仅给名「西里西亚工业区」，
+# 无数值；基准为自拟（州民工 +1、州资源 +0.10），移交 I18 调优）
+krai_state_silesia_industry = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	local_factories = krai_v_silesia_civ?1
+	state_resources_factor = krai_v_silesia_res?0.10
+}
+
+# ============ 东线（ch04 §2.3 / ch08 §4） ============
+
+# 莫斯科城外 —— 州 219 Moscow（ch04 §2.3：守方组织度恢复 +0.15、人力 +0.3；
+# ch08 §4.3 补充攻方损耗 +0.2，两章取并集）
+krai_state_moscow_fortress = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	local_org_regain = krai_v_moscow_org?0.15
+	local_manpower = krai_v_moscow_manpower?0.30
+	attrition_for_controller = krai_v_moscow_attr?0.20
+}
+
+# 彼得格勒 —— 州 195 Petrograd（ch08 §4.3：「同上略弱」→ 各项约为莫斯科基准的 2/3）
+krai_state_petrograd = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	local_org_regain = krai_v_petrograd_org?0.10
+	local_manpower = krai_v_petrograd_manpower?0.20
+	attrition_for_controller = krai_v_petrograd_attr?0.15
+}
+
+# ============ 通用（ch04 §6 / ch10 F12） ============
+
+# 占领成本 —— 关键占领州通用（ch04 §6：on_state_control_changed 钩子施加；
+# ch10 F12 验收对象。设计语义：被占领土对占领者不友好——占领者损耗、抵抗抬头；
+# 数值为自拟基准，移交 I18 调优。施加/清理由 I6 的占领钩子链承担）
+krai_state_occupied = {
+	icon = GFX_modifiers_generic_construction
+	enable = {
+		check_variable = { global.krai_phase > 0 }
+		check_variable = { global.krai_phase < 5 }
+	}
+	attrition_for_controller = krai_v_occupied_attr?0.05
+	resistance_target = krai_v_occupied_restarget?0.10
+	resistance_growth = krai_v_occupied_resgrowth?0.02
+}

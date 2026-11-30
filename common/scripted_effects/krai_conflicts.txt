@@ -1,0 +1,1744 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 命名冲突预设 + 时间曲线 + 通用战争槽（I22）
+# 文件：common/scripted_effects/krai_conflicts.txt
+##############################################################################
+# 用途（R3 裁决 1/2/3/9：ch11 §15~§18 + ch12 §7.5 + ch14 §10）：
+#   4 个命名冲突预设（2acw/geaw/cairo_pact/india_unification）命中判定
+#   + 时间曲线（玩家设结束日才激活；7 天 tick 起承转合插值）+ 4 个通用
+#   战争槽（玩家经 UI 把 3×3×4 落到任意战争锚点）+ 取消/回退。未命中
+#   预设且无槽位的战争 = 通用战争：只走公用补偿层（ch03 §3.7.3），无曲
+#   线无阶段机（ch11 §15.3）。2WK 预设 = 既有 ch07/ch11 全套（ID=1 仅入
+#   登记表供 UI 列表完整；krai_conflict_2wk_* 参数组预留但曲线引擎不消
+#   费——契约 §3.2 注：加结束日曲线需改阶段机，归 I24/后续波次决策）。
+#
+# 变量契约（I23 UI / I24 调度的唯一消费依据，先于本文件发布）：
+#   _agent_buffer/design/契约_R3冲突变量.md
+#
+# 本文件 effect 全名清单（9 个；接线零悬空，check.py 4a 全通过）：
+#   01 krai_conflicts_init              [P0] on_startup 幂等初始化（间隔/计数器默认 + 初次检测）
+#   02 krai_conflicts_register          [P0] on_war/on_join_faction 入口（THIS=事件国；13 锚点门控）
+#   03 krai_conflicts_detect            [P0] 4 预设命中判定 + 登记表全量重建
+#   04 krai_conflicts_monthly_scan      [P0] 月扫：重检测 + 已结束命名冲突冻结 + 槽位释放
+#   05 krai_conflict_curves_weekly      [P0] 周 tick：cancel 消费 + 8 曲线单元插值/施加；
+#       兼作 I23「立即重算」入口（同日幂等，可随时调）
+#   06 krai_conflicts_cancel_preset     [P0] 取消/回退处理器（消费 8 个 *_cancel 旗标，清 buff
+#       + 回滚曲线引擎变量）；兼作 I23「立即回退」入口
+#   07 krai_conflicts_compute_curve     [P0] 曲线系数原语（scratch 入 → scratch 出）
+#   08 krai_conflicts_apply_curve_side  [P0] 单国施加原语（COUNTRY scope，读 cc_s_c_this；
+#       c≈0 分支兼作移除）
+#   09 krai_conflicts_remove_curve_mods [P0] 单国移除原语（counter + overstretch，无守卫直移）
+#
+# 调用方：
+#   · common/on_actions/krai_on_actions_r3.txt（I22 段，本波次同步追加）：
+#     on_startup → 01；on_war/on_join_faction → 02（与 I20 军通钩同块并存）；
+#     on_daily_GER → 双计数器（interval_conflict=30 → 04；interval_curve=7 → 05）。
+#   · 05/06 由 I23 在玩家写参/回退后直接调用（契约 §九）；I24 若并入
+#     krai_daily_scheduler 可删 r3 文件计数器块（同日幂等，双接线无害）。
+#
+# 4 预设命中判定（ch11 §18 表照抄；13 锚点 tag 全部经 KR 00_countries.txt
+# 实证：USA:5 / TUR:13 / JAP:14 / CHI:105 / FNG:107 / GEA:108 / LEP:119 /
+# QIE:123 / PRF:157 / RAJ:158 / HIN:162 / EGY:170 / SAU:184）：
+#   2acw（ID=2）：KR 旗标 USA_civil_war_begun_flag 已设 且 未设
+#     USA_civil_war_over_flag（KR ai_strategy/CAN.txt:183 global 用法实证）；
+#     A=USA（original_tag，联邦政府），B=USA 当前全部敌国（内战各派 tag 动态）。
+#   geaw（ID=3）：无单一旗标——锚点组合：JAP/FNG 任一 vs CHI/QIE/LEP/GEA
+#     任一交战（any_enemy_country 近似）；A=JAP/FNG，B=CHI/QIE/LEP/GEA。
+#   cairo_pact（ID=4）：KR 旗标 OTT_cairo_pact_war_ongoing（04 Levant Crisis
+#     events:27 设、:169 清）或 TUR vs EGY/SAU 锚点兜底；A=TUR，B=EGY/SAU
+#     （TUR=奥斯曼 tag；旗标前缀 OTT_ 非 tag）。
+#   india_unification（ID=5）：HIN/PRF/RAJ 任一对交战 且 未设 india_united
+#     （结束标志）；A=HIN，B=PRF/RAJ（v1 简化两方，报告自由裁量项）。
+#   2wk（ID=1）：沿用 second_weltkrieg_has_started/has_ended（lifecycle 01
+#     同款判定，仅入登记表）。
+#
+# 时间曲线模型（ch11 §17，契约 §五）：
+#   激活门 = 玩家设了时长（命名 end_days>0；槽位 duration>0 且 tag≠0）且
+#   快照成立（命名另需 hit=1：预置休眠、开战自动起算；槽位另需锚点在战
+#   中）；不设 = 引擎完全空转（v2.8 兼容）。快照（t0=当日，total=时长）
+#   由变更探测触发：命名 end_days≠end_days_seen；槽位 tag≠tag_seen 或
+#   duration≠duration_seen。时间轴 = global.krai_day_seq（I14 每日递增自
+#   然日序号；引擎无日期变量）。
+#   p = (day_seq−t0)/total clamp[0,1]；起承转合 4 锚点分段线性：arc 模板
+#   A 方段值（p=0/0.25/0.5/0.75）先抑后扬[−0.6,−0.2,+0.2,+0.6] / 均势
+#   [0,0,0,0] / 先扬后抑[+0.6,+0.2,−0.2,−0.6]（等差 → 起承转三段共线，
+#   只需 k1/k4 两点线性）；p>0.75 合段 k4→E 收敛（E：ending 1→+0.8 /
+#   2→0 / 3→−0.8 / 未设→持平 k4）；curve_a=clamp(k,−1,+1)。
+#   施加：curve_a>+0.05 → 该方 krai_dm_counter（变量×c）；curve_a<−0.05
+#   → 该方 krai_dm_overstretch（变量×|c|）；对方反号对称；|curve_a|≤0.05
+#   不施加（均势=纯跟踪）。系数基准 = krai_modifiers_country.txt 默认行
+#   （counter：bt 0.10/atk 0.08/plan 0.10/speed 0.06/supply 0.12，多路 4
+#   项默认 0 不写；overstretch：atk −0.10/bt −0.08/supply 0.15/attr 0.05/
+#   orgloss 0.10/resist 0.02/cg 0.10/consc −0.10/ws −0.08）。
+#   载体复用 krai_dm_counter/krai_dm_overstretch 的理由：enable=has_war
+#   （和平自动失效，复用 ch15 清理链——krai_clear_war_modifiers 与每日
+#   校验兜底均含此二项）；4 预设 A/B 与 krai_is_relevant_country 25 tag
+#   零交集（已逐 tag 核对），08 再守卫跳过 relevant 国，防与 2WK 刷新链
+#   系数互写。
+#   到期（p=1）：expired=1 + 当周移除双方修正 + 自然收敛（补偿层接管；
+#   Q5 红线：绝不强制投降）。
+#
+# 槽位跳过规则（防双重/防 2WK 干扰，契约 §四）：
+#   锚点国 relevant（2WK 管辖 25 tag）→ 跳过整槽施加；锚点国属任一
+#   「曲线运行中」命名预设（total>0 且 expired=0 且 rolled_back=0）的
+#   A/B 方集合 → 跳过整槽施加（该战争已由命名曲线接管，槽位仅作显示
+#   跟踪；skip 时到期移除也跳过——本槽从未施加，防误伤命名曲线）。
+#
+# 变更探测与回退（scripted_effect 无参数 → seen 同步 + 旗标统一消费，
+# 契约 §十.2/6）：
+#   cancel 消费后 seen 同步现值（end_days_seen=end_days / tag_seen=tag 且
+#   duration_seen=duration）防每周空转重激活；同值重点击由 I23 用
+#   「end_days = end_day − day_seq + N」模式避免（契约 §九）；玩家改任
+#   一参数 → 重新快照（t0=今天起算，rolled_back/expired 清 0）。
+#
+# 最小计算与最小内存（用户红线）：
+#   无 every_war 轮询（引擎亦无此 scope）；日常只递增 2 计数器；周 tick
+#   只处理已激活单元；月扫 1 次检测 + 槽位检查；事件钩只在 13 锚点 tag
+#   上触发检测。变量总量 ≈ 150 个 global（契约全清单）。
+#
+# 语法核实（官方文档实查 + vanilla/KR 实证，全部写法有据）：
+#   · every_enemy_country：effects 文档 3898（COUNTRY scope）；
+#     any_enemy_country：triggers 文档 1429（I20 已核）。
+#   · var:global.<变量> = { ... } 国家引用变量作 scope：effects 文档 859；
+#     本仓库 krai_levers.txt:150 实证（country_exists 守卫同款）；triggers
+#     侧 var: 作用域 triggers 文档 4338/5976（has_war 判定同用）。
+#   · country_exists = <global 变量>：krai_lifecycle.txt:143 同款（KR 先例）。
+#   · check_variable 变量右值等值（KR ANQ 先例）/ 比较 + NOT { < } 包裹
+#     （调度器同款，D2 纪律：短式仅 =/>/<）。
+#   · set_variable 值块 value/add/subtract/multiply/divide：官方文档
+#     num_dogs 示例（krai_effects.txt D2 头注）；subtract 变量右值 vanilla
+#     INS_scripted_effects.txt:2610。
+#   · multiply_variable 变量右值：krai_effects.txt:513 同款（本文件仅用于
+#     国级变量；global.* 数学一律 set_variable 值块 + if 守卫——global 无
+#     clamp 先例，krai_effects.txt:80-81 D2）。
+#   · add_to_array/clear_array 短式 + global. 前缀：krai_lifecycle.txt:77
+#     同款（KR 00_on_actions_arrays.txt:21 实证）。
+#   · any_country 多条件直列（无 limit 块，隐式 AND）：vanilla 通式。
+#   · add/remove_dynamic_modifier 裸式、has_global_flag/set_global_flag、
+#     add_to_variable（计数器）、log：I6a/调度器同款。
+#
+# 裁决对齐：
+#   · R3 裁决 1（冲突预设框架）/2（时间曲线）/3（4 槽跟踪）/9（取消回退）。
+#   · Q5 红线：到期自然收敛，绝不强制投降；本文件无任何 surrender 介入。
+#   · 红线：不改 krai_effects/krai_scheduler 等既有文件；调度器接线归 I24。
+##############################################################################
+
+# ============ 01 on_startup 幂等初始化 [P0]（契约 §七） ============
+# 间隔/计数器默认值 + 初次检测。krai_conflicts_initialized 旗标守卫：重复
+# 触发（读档）零成本退出；旧档升级路径见报告（on_startup 读档触发属待
+# 实测项——不触发时变量未设读 0：计数器每日满足比较 → 每日 tick，幂等
+# 无害但降级）。
+
+krai_conflicts_init = {
+	if = {
+		limit = { NOT = { has_global_flag = krai_conflicts_initialized } }
+		set_variable = { global.krai_interval_conflict = 30 }
+		set_variable = { global.krai_interval_curve = 7 }
+		set_variable = { global.krai_counter_conflict = 0 }
+		set_variable = { global.krai_counter_curve = 0 }
+		krai_conflicts_detect = yes
+		set_global_flag = krai_conflicts_initialized
+	}
+}
+
+# ============ 02 事件钩登记入口 [P0]（ch11 §16.3：即时登记/注销） ============
+# 调用方 on_war/on_join_faction（THIS = 进入战争/入阵营的国家）。
+# 13 锚点门控：非锚点国零成本退出（最小计算）；命中 → 全量重检测。
+# 月扫（04）兜底：事件钩漏网组合 ≤30 天延迟补检。
+
+krai_conflicts_register = {
+	if = {
+		limit = {
+			OR = {
+				original_tag = USA
+				original_tag = TUR
+				original_tag = JAP
+				original_tag = CHI
+				original_tag = FNG
+				original_tag = GEA
+				original_tag = LEP
+				original_tag = QIE
+				original_tag = PRF
+				original_tag = RAJ
+				original_tag = HIN
+				original_tag = EGY
+				original_tag = SAU
+			}
+		}
+		krai_conflicts_detect = yes
+	}
+}
+
+# ============ 03 命中判定 + 登记表全量重建 [P0]（ch11 §16.2/§16.3，契约 §二） ============
+# 每次全量重建 hit 旗标与 krai_conflicts 数组（先算后建；数组先清后建防
+# 幽灵项，ch15 §4.5/B2 模式）。调用方：01 init / 02 register / 04 月扫。
+
+krai_conflicts_detect = {
+	# ---- 2acw（ID=2）：KR 旗标（begun 已设 且 over 未设）----
+	if = {
+		limit = {
+			has_global_flag = USA_civil_war_begun_flag
+			NOT = { has_global_flag = USA_civil_war_over_flag }
+		}
+		set_variable = { global.krai_conflict_2acw_hit = 1 }
+	}
+	else = {
+		set_variable = { global.krai_conflict_2acw_hit = 0 }
+	}
+	# ---- geaw（ID=3）：锚点组合（JAP/FNG 任一 vs CHI/QIE/LEP/GEA 任一）----
+	if = {
+		limit = {
+			any_country = {
+				OR = {
+					original_tag = JAP
+					original_tag = FNG
+				}
+				any_enemy_country = {
+					OR = {
+						original_tag = CHI
+						original_tag = QIE
+						original_tag = LEP
+						original_tag = GEA
+					}
+				}
+			}
+		}
+		set_variable = { global.krai_conflict_geaw_hit = 1 }
+	}
+	else = {
+		set_variable = { global.krai_conflict_geaw_hit = 0 }
+	}
+	# ---- cairo_pact（ID=4）：KR 旗标 或 TUR vs EGY/SAU 锚点兜底 ----
+	if = {
+		limit = {
+			OR = {
+				has_global_flag = OTT_cairo_pact_war_ongoing
+				any_country = {
+					original_tag = TUR
+					any_enemy_country = {
+						OR = {
+							original_tag = EGY
+							original_tag = SAU
+						}
+					}
+				}
+			}
+		}
+		set_variable = { global.krai_conflict_cairo_pact_hit = 1 }
+	}
+	else = {
+		set_variable = { global.krai_conflict_cairo_pact_hit = 0 }
+	}
+	# ---- india_unification（ID=5）：任一对交战 且 未设 india_united ----
+	if = {
+		limit = {
+			NOT = { has_global_flag = india_united }
+			OR = {
+				any_country = {
+					original_tag = HIN
+					any_enemy_country = {
+						OR = {
+							original_tag = PRF
+							original_tag = RAJ
+						}
+					}
+				}
+				any_country = {
+					original_tag = PRF
+					any_enemy_country = { original_tag = RAJ }
+				}
+			}
+		}
+		set_variable = { global.krai_conflict_india_unification_hit = 1 }
+	}
+	else = {
+		set_variable = { global.krai_conflict_india_unification_hit = 0 }
+	}
+	# ---- 登记表全量重建（元素 = 预设 ID 1-5，与 krai_active_wars 编号对齐）----
+	clear_array = global.krai_conflicts
+	if = {
+		limit = {
+			has_global_flag = second_weltkrieg_has_started
+			NOT = { has_global_flag = second_weltkrieg_has_ended }
+		}
+		add_to_array = { global.krai_conflicts = 1 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_conflict_2acw_hit > 0 } }
+		add_to_array = { global.krai_conflicts = 2 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_conflict_geaw_hit > 0 } }
+		add_to_array = { global.krai_conflicts = 3 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_conflict_cairo_pact_hit > 0 } }
+		add_to_array = { global.krai_conflicts = 4 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_conflict_india_unification_hit > 0 } }
+		add_to_array = { global.krai_conflicts = 5 }
+	}
+}
+
+# ============ 04 月度扫 [P0]（间隔 krai_interval_conflict=30；ch11 §16.3 兜底） ============
+# 三件事：①重检测（事件钩漏网兜底）②已结束命名冲突冻结（hit=0 且曲线
+# 运行中 → expired=1 + 移除修正；Q5 红线：只冻结，不干预结局）③槽位
+# 释放（仅已起算槽位：锚点灭亡/不再交战 → 全部槽变量清零、tag=0）。
+# 休眠槽位（total=0，玩家预置未开战）不释放——开战自动起算。
+
+krai_conflicts_monthly_scan = {
+	krai_conflicts_detect = yes
+
+	# ---- ② 已结束命名冲突冻结（4 预设）----
+	# 2acw：A=USA，B=USA 当前全部敌国（内战各派 tag 动态）
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_2acw_hit = 0 }
+			check_variable = { global.krai_conflict_2acw_total > 0 }
+			check_variable = { global.krai_conflict_2acw_expired = 0 }
+			check_variable = { global.krai_conflict_2acw_rolled_back = 0 }
+		}
+		set_variable = { global.krai_conflict_2acw_expired = 1 }
+		every_country = {
+			limit = { original_tag = USA }
+			krai_conflicts_remove_curve_mods = yes
+			every_enemy_country = {
+				krai_conflicts_remove_curve_mods = yes
+			}
+		}
+		log = "KRAI-I22 2acw: war over, curve frozen"
+	}
+	# geaw：A=JAP/FNG，B=CHI/QIE/LEP/GEA（固定 tag）
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_geaw_hit = 0 }
+			check_variable = { global.krai_conflict_geaw_total > 0 }
+			check_variable = { global.krai_conflict_geaw_expired = 0 }
+			check_variable = { global.krai_conflict_geaw_rolled_back = 0 }
+		}
+		set_variable = { global.krai_conflict_geaw_expired = 1 }
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = JAP
+					original_tag = FNG
+					original_tag = CHI
+					original_tag = QIE
+					original_tag = LEP
+					original_tag = GEA
+				}
+			}
+			krai_conflicts_remove_curve_mods = yes
+		}
+		log = "KRAI-I22 geaw: war over, curve frozen"
+	}
+	# cairo_pact：A=TUR，B=EGY/SAU（固定 tag）
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_cairo_pact_hit = 0 }
+			check_variable = { global.krai_conflict_cairo_pact_total > 0 }
+			check_variable = { global.krai_conflict_cairo_pact_expired = 0 }
+			check_variable = { global.krai_conflict_cairo_pact_rolled_back = 0 }
+		}
+		set_variable = { global.krai_conflict_cairo_pact_expired = 1 }
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = TUR
+					original_tag = EGY
+					original_tag = SAU
+				}
+			}
+			krai_conflicts_remove_curve_mods = yes
+		}
+		log = "KRAI-I22 cairo_pact: war over, curve frozen"
+	}
+	# india_unification：A=HIN，B=PRF/RAJ（固定 tag）
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_india_unification_hit = 0 }
+			check_variable = { global.krai_conflict_india_unification_total > 0 }
+			check_variable = { global.krai_conflict_india_unification_expired = 0 }
+			check_variable = { global.krai_conflict_india_unification_rolled_back = 0 }
+		}
+		set_variable = { global.krai_conflict_india_unification_expired = 1 }
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = HIN
+					original_tag = PRF
+					original_tag = RAJ
+				}
+			}
+			krai_conflicts_remove_curve_mods = yes
+		}
+		log = "KRAI-I22 india_unification: war over, curve frozen"
+	}
+
+	# ---- ③ 槽位释放（锚点灭亡/不再交战；仅已起算槽位）----
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot1_tag = 0 } }
+			check_variable = { global.krai_slot1_total > 0 }
+			OR = {
+				NOT = { country_exists = global.krai_slot1_tag }
+				NOT = { var:global.krai_slot1_tag = { has_war = yes } }
+			}
+		}
+		if = {
+			limit = { country_exists = global.krai_slot1_tag }
+			var:global.krai_slot1_tag = {
+				krai_conflicts_remove_curve_mods = yes
+				every_enemy_country = {
+					krai_conflicts_remove_curve_mods = yes
+				}
+			}
+		}
+		set_variable = { global.krai_slot1_tag = 0 }
+		set_variable = { global.krai_slot1_ending = 0 }
+		set_variable = { global.krai_slot1_arc = 0 }
+		set_variable = { global.krai_slot1_duration = 0 }
+		set_variable = { global.krai_slot1_player_set = 0 }
+		set_variable = { global.krai_slot1_cancel = 0 }
+		set_variable = { global.krai_slot1_tag_seen = 0 }
+		set_variable = { global.krai_slot1_duration_seen = 0 }
+		set_variable = { global.krai_slot1_t0 = 0 }
+		set_variable = { global.krai_slot1_total = 0 }
+		set_variable = { global.krai_slot1_end_day = 0 }
+		set_variable = { global.krai_slot1_progress = 0 }
+		set_variable = { global.krai_slot1_curve_a = 0 }
+		set_variable = { global.krai_slot1_expired = 0 }
+		set_variable = { global.krai_slot1_rolled_back = 0 }
+		log = "KRAI-I22 slot1: anchor gone or at peace, slot released"
+	}
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot2_tag = 0 } }
+			check_variable = { global.krai_slot2_total > 0 }
+			OR = {
+				NOT = { country_exists = global.krai_slot2_tag }
+				NOT = { var:global.krai_slot2_tag = { has_war = yes } }
+			}
+		}
+		if = {
+			limit = { country_exists = global.krai_slot2_tag }
+			var:global.krai_slot2_tag = {
+				krai_conflicts_remove_curve_mods = yes
+				every_enemy_country = {
+					krai_conflicts_remove_curve_mods = yes
+				}
+			}
+		}
+		set_variable = { global.krai_slot2_tag = 0 }
+		set_variable = { global.krai_slot2_ending = 0 }
+		set_variable = { global.krai_slot2_arc = 0 }
+		set_variable = { global.krai_slot2_duration = 0 }
+		set_variable = { global.krai_slot2_player_set = 0 }
+		set_variable = { global.krai_slot2_cancel = 0 }
+		set_variable = { global.krai_slot2_tag_seen = 0 }
+		set_variable = { global.krai_slot2_duration_seen = 0 }
+		set_variable = { global.krai_slot2_t0 = 0 }
+		set_variable = { global.krai_slot2_total = 0 }
+		set_variable = { global.krai_slot2_end_day = 0 }
+		set_variable = { global.krai_slot2_progress = 0 }
+		set_variable = { global.krai_slot2_curve_a = 0 }
+		set_variable = { global.krai_slot2_expired = 0 }
+		set_variable = { global.krai_slot2_rolled_back = 0 }
+		log = "KRAI-I22 slot2: anchor gone or at peace, slot released"
+	}
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot3_tag = 0 } }
+			check_variable = { global.krai_slot3_total > 0 }
+			OR = {
+				NOT = { country_exists = global.krai_slot3_tag }
+				NOT = { var:global.krai_slot3_tag = { has_war = yes } }
+			}
+		}
+		if = {
+			limit = { country_exists = global.krai_slot3_tag }
+			var:global.krai_slot3_tag = {
+				krai_conflicts_remove_curve_mods = yes
+				every_enemy_country = {
+					krai_conflicts_remove_curve_mods = yes
+				}
+			}
+		}
+		set_variable = { global.krai_slot3_tag = 0 }
+		set_variable = { global.krai_slot3_ending = 0 }
+		set_variable = { global.krai_slot3_arc = 0 }
+		set_variable = { global.krai_slot3_duration = 0 }
+		set_variable = { global.krai_slot3_player_set = 0 }
+		set_variable = { global.krai_slot3_cancel = 0 }
+		set_variable = { global.krai_slot3_tag_seen = 0 }
+		set_variable = { global.krai_slot3_duration_seen = 0 }
+		set_variable = { global.krai_slot3_t0 = 0 }
+		set_variable = { global.krai_slot3_total = 0 }
+		set_variable = { global.krai_slot3_end_day = 0 }
+		set_variable = { global.krai_slot3_progress = 0 }
+		set_variable = { global.krai_slot3_curve_a = 0 }
+		set_variable = { global.krai_slot3_expired = 0 }
+		set_variable = { global.krai_slot3_rolled_back = 0 }
+		log = "KRAI-I22 slot3: anchor gone or at peace, slot released"
+	}
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot4_tag = 0 } }
+			check_variable = { global.krai_slot4_total > 0 }
+			OR = {
+				NOT = { country_exists = global.krai_slot4_tag }
+				NOT = { var:global.krai_slot4_tag = { has_war = yes } }
+			}
+		}
+		if = {
+			limit = { country_exists = global.krai_slot4_tag }
+			var:global.krai_slot4_tag = {
+				krai_conflicts_remove_curve_mods = yes
+				every_enemy_country = {
+					krai_conflicts_remove_curve_mods = yes
+				}
+			}
+		}
+		set_variable = { global.krai_slot4_tag = 0 }
+		set_variable = { global.krai_slot4_ending = 0 }
+		set_variable = { global.krai_slot4_arc = 0 }
+		set_variable = { global.krai_slot4_duration = 0 }
+		set_variable = { global.krai_slot4_player_set = 0 }
+		set_variable = { global.krai_slot4_cancel = 0 }
+		set_variable = { global.krai_slot4_tag_seen = 0 }
+		set_variable = { global.krai_slot4_duration_seen = 0 }
+		set_variable = { global.krai_slot4_t0 = 0 }
+		set_variable = { global.krai_slot4_total = 0 }
+		set_variable = { global.krai_slot4_end_day = 0 }
+		set_variable = { global.krai_slot4_progress = 0 }
+		set_variable = { global.krai_slot4_curve_a = 0 }
+		set_variable = { global.krai_slot4_expired = 0 }
+		set_variable = { global.krai_slot4_rolled_back = 0 }
+		log = "KRAI-I22 slot4: anchor gone or at peace, slot released"
+	}
+}
+
+# ============ 05 周曲线 tick [P0]（间隔 krai_interval_curve=7；ch11 §17） ============
+# 兼作 I23「立即重算」入口（同日幂等：快照 seen 守卫 + 施加幂等，可随时调）。
+# 顺序：cancel 消费（06）→ 4 命名单元 → 4 槽位单元。
+# 每单元三段：①变更探测/快照（命名另需 hit=1；预置休眠、开战自动起算）
+# ②计算（07 原语 + progress/curve_a 存储）③施加/到期分流（到期当周
+# c=0 → 08 的 else 分支移除双方载体；此后 expired=1 挡住整单元，一次性）。
+
+krai_conflict_curves_weekly = {
+	krai_conflicts_cancel_preset = yes
+
+	# ================= 命名单元 1/4：2acw（A=USA，B=USA 敌国动态） =================
+	# ---- 快照（激活/改参重快照；hit 门控）----
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_2acw_end_days > 0 }
+			check_variable = { global.krai_conflict_2acw_hit > 0 }
+			NOT = { check_variable = { global.krai_conflict_2acw_end_days = global.krai_conflict_2acw_end_days_seen } }
+		}
+		set_variable = { global.krai_conflict_2acw_t0 = global.krai_day_seq }
+		set_variable = { global.krai_conflict_2acw_total = global.krai_conflict_2acw_end_days }
+		set_variable = { global.krai_conflict_2acw_end_day = { value = global.krai_day_seq add = global.krai_conflict_2acw_end_days } }
+		set_variable = { global.krai_conflict_2acw_end_days_seen = global.krai_conflict_2acw_end_days }
+		set_variable = { global.krai_conflict_2acw_expired = 0 }
+		set_variable = { global.krai_conflict_2acw_rolled_back = 0 }
+		log = "KRAI-I22 2acw: curve armed/re-armed"
+	}
+	# ---- 计算/施加 ----
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_2acw_total > 0 }
+			check_variable = { global.krai_conflict_2acw_rolled_back = 0 }
+			check_variable = { global.krai_conflict_2acw_expired = 0 }
+		}
+		set_variable = { global.krai_cc_s_t0 = global.krai_conflict_2acw_t0 }
+		set_variable = { global.krai_cc_s_total = global.krai_conflict_2acw_total }
+		set_variable = { global.krai_cc_s_arc = global.krai_conflict_2acw_arc }
+		set_variable = { global.krai_cc_s_ending = global.krai_conflict_2acw_ending }
+		krai_conflicts_compute_curve = yes
+		set_variable = { global.krai_conflict_2acw_progress = global.krai_cc_s_p }
+		set_variable = { global.krai_conflict_2acw_curve_a = global.krai_cc_s_c }
+		# 到期：自然收敛（Q5 红线：不强制投降，补偿层接管）
+		if = {
+			limit = { NOT = { check_variable = { global.krai_cc_s_p < 1 } } }
+			set_variable = { global.krai_conflict_2acw_expired = 1 }
+			log = "KRAI-I22 2acw: end day reached, natural convergence"
+		}
+		# A 方（USA 联邦政府）：到期当周 c=0（移除），否则 +curve_a
+		if = {
+			limit = { check_variable = { global.krai_conflict_2acw_expired > 0 } }
+			set_variable = { global.krai_cc_s_c_this = 0 }
+		}
+		else = {
+			set_variable = { global.krai_cc_s_c_this = global.krai_conflict_2acw_curve_a }
+		}
+		every_country = {
+			limit = { original_tag = USA }
+			krai_conflicts_apply_curve_side = yes
+		}
+		# B 方（USA 当前全部敌国，反号；内战各派 tag 动态）
+		if = {
+			limit = { check_variable = { global.krai_conflict_2acw_expired = 0 } }
+			set_variable = { global.krai_cc_s_c_this = { value = 0 subtract = global.krai_conflict_2acw_curve_a } }
+		}
+		every_country = {
+			limit = { original_tag = USA }
+			every_enemy_country = {
+				krai_conflicts_apply_curve_side = yes
+			}
+		}
+	}
+
+	# ================= 命名单元 2/4：geaw（A=JAP/FNG，B=CHI/QIE/LEP/GEA） =================
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_geaw_end_days > 0 }
+			check_variable = { global.krai_conflict_geaw_hit > 0 }
+			NOT = { check_variable = { global.krai_conflict_geaw_end_days = global.krai_conflict_geaw_end_days_seen } }
+		}
+		set_variable = { global.krai_conflict_geaw_t0 = global.krai_day_seq }
+		set_variable = { global.krai_conflict_geaw_total = global.krai_conflict_geaw_end_days }
+		set_variable = { global.krai_conflict_geaw_end_day = { value = global.krai_day_seq add = global.krai_conflict_geaw_end_days } }
+		set_variable = { global.krai_conflict_geaw_end_days_seen = global.krai_conflict_geaw_end_days }
+		set_variable = { global.krai_conflict_geaw_expired = 0 }
+		set_variable = { global.krai_conflict_geaw_rolled_back = 0 }
+		log = "KRAI-I22 geaw: curve armed/re-armed"
+	}
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_geaw_total > 0 }
+			check_variable = { global.krai_conflict_geaw_rolled_back = 0 }
+			check_variable = { global.krai_conflict_geaw_expired = 0 }
+		}
+		set_variable = { global.krai_cc_s_t0 = global.krai_conflict_geaw_t0 }
+		set_variable = { global.krai_cc_s_total = global.krai_conflict_geaw_total }
+		set_variable = { global.krai_cc_s_arc = global.krai_conflict_geaw_arc }
+		set_variable = { global.krai_cc_s_ending = global.krai_conflict_geaw_ending }
+		krai_conflicts_compute_curve = yes
+		set_variable = { global.krai_conflict_geaw_progress = global.krai_cc_s_p }
+		set_variable = { global.krai_conflict_geaw_curve_a = global.krai_cc_s_c }
+		if = {
+			limit = { NOT = { check_variable = { global.krai_cc_s_p < 1 } } }
+			set_variable = { global.krai_conflict_geaw_expired = 1 }
+			log = "KRAI-I22 geaw: end day reached, natural convergence"
+		}
+		# A 方（JAP/FNG）
+		if = {
+			limit = { check_variable = { global.krai_conflict_geaw_expired > 0 } }
+			set_variable = { global.krai_cc_s_c_this = 0 }
+		}
+		else = {
+			set_variable = { global.krai_cc_s_c_this = global.krai_conflict_geaw_curve_a }
+		}
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = JAP
+					original_tag = FNG
+				}
+			}
+			krai_conflicts_apply_curve_side = yes
+		}
+		# B 方（CHI/QIE/LEP/GEA，反号）
+		if = {
+			limit = { check_variable = { global.krai_conflict_geaw_expired = 0 } }
+			set_variable = { global.krai_cc_s_c_this = { value = 0 subtract = global.krai_conflict_geaw_curve_a } }
+		}
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = CHI
+					original_tag = QIE
+					original_tag = LEP
+					original_tag = GEA
+				}
+			}
+			krai_conflicts_apply_curve_side = yes
+		}
+	}
+
+	# ================= 命名单元 3/4：cairo_pact（A=TUR，B=EGY/SAU） =================
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_cairo_pact_end_days > 0 }
+			check_variable = { global.krai_conflict_cairo_pact_hit > 0 }
+			NOT = { check_variable = { global.krai_conflict_cairo_pact_end_days = global.krai_conflict_cairo_pact_end_days_seen } }
+		}
+		set_variable = { global.krai_conflict_cairo_pact_t0 = global.krai_day_seq }
+		set_variable = { global.krai_conflict_cairo_pact_total = global.krai_conflict_cairo_pact_end_days }
+		set_variable = { global.krai_conflict_cairo_pact_end_day = { value = global.krai_day_seq add = global.krai_conflict_cairo_pact_end_days } }
+		set_variable = { global.krai_conflict_cairo_pact_end_days_seen = global.krai_conflict_cairo_pact_end_days }
+		set_variable = { global.krai_conflict_cairo_pact_expired = 0 }
+		set_variable = { global.krai_conflict_cairo_pact_rolled_back = 0 }
+		log = "KRAI-I22 cairo_pact: curve armed/re-armed"
+	}
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_cairo_pact_total > 0 }
+			check_variable = { global.krai_conflict_cairo_pact_rolled_back = 0 }
+			check_variable = { global.krai_conflict_cairo_pact_expired = 0 }
+		}
+		set_variable = { global.krai_cc_s_t0 = global.krai_conflict_cairo_pact_t0 }
+		set_variable = { global.krai_cc_s_total = global.krai_conflict_cairo_pact_total }
+		set_variable = { global.krai_cc_s_arc = global.krai_conflict_cairo_pact_arc }
+		set_variable = { global.krai_cc_s_ending = global.krai_conflict_cairo_pact_ending }
+		krai_conflicts_compute_curve = yes
+		set_variable = { global.krai_conflict_cairo_pact_progress = global.krai_cc_s_p }
+		set_variable = { global.krai_conflict_cairo_pact_curve_a = global.krai_cc_s_c }
+		if = {
+			limit = { NOT = { check_variable = { global.krai_cc_s_p < 1 } } }
+			set_variable = { global.krai_conflict_cairo_pact_expired = 1 }
+			log = "KRAI-I22 cairo_pact: end day reached, natural convergence"
+		}
+		# A 方（TUR）
+		if = {
+			limit = { check_variable = { global.krai_conflict_cairo_pact_expired > 0 } }
+			set_variable = { global.krai_cc_s_c_this = 0 }
+		}
+		else = {
+			set_variable = { global.krai_cc_s_c_this = global.krai_conflict_cairo_pact_curve_a }
+		}
+		every_country = {
+			limit = { original_tag = TUR }
+			krai_conflicts_apply_curve_side = yes
+		}
+		# B 方（EGY/SAU，反号）
+		if = {
+			limit = { check_variable = { global.krai_conflict_cairo_pact_expired = 0 } }
+			set_variable = { global.krai_cc_s_c_this = { value = 0 subtract = global.krai_conflict_cairo_pact_curve_a } }
+		}
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = EGY
+					original_tag = SAU
+				}
+			}
+			krai_conflicts_apply_curve_side = yes
+		}
+	}
+
+	# ================= 命名单元 4/4：india_unification（A=HIN，B=PRF/RAJ） =================
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_india_unification_end_days > 0 }
+			check_variable = { global.krai_conflict_india_unification_hit > 0 }
+			NOT = { check_variable = { global.krai_conflict_india_unification_end_days = global.krai_conflict_india_unification_end_days_seen } }
+		}
+		set_variable = { global.krai_conflict_india_unification_t0 = global.krai_day_seq }
+		set_variable = { global.krai_conflict_india_unification_total = global.krai_conflict_india_unification_end_days }
+		set_variable = { global.krai_conflict_india_unification_end_day = { value = global.krai_day_seq add = global.krai_conflict_india_unification_end_days } }
+		set_variable = { global.krai_conflict_india_unification_end_days_seen = global.krai_conflict_india_unification_end_days }
+		set_variable = { global.krai_conflict_india_unification_expired = 0 }
+		set_variable = { global.krai_conflict_india_unification_rolled_back = 0 }
+		log = "KRAI-I22 india_unification: curve armed/re-armed"
+	}
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_india_unification_total > 0 }
+			check_variable = { global.krai_conflict_india_unification_rolled_back = 0 }
+			check_variable = { global.krai_conflict_india_unification_expired = 0 }
+		}
+		set_variable = { global.krai_cc_s_t0 = global.krai_conflict_india_unification_t0 }
+		set_variable = { global.krai_cc_s_total = global.krai_conflict_india_unification_total }
+		set_variable = { global.krai_cc_s_arc = global.krai_conflict_india_unification_arc }
+		set_variable = { global.krai_cc_s_ending = global.krai_conflict_india_unification_ending }
+		krai_conflicts_compute_curve = yes
+		set_variable = { global.krai_conflict_india_unification_progress = global.krai_cc_s_p }
+		set_variable = { global.krai_conflict_india_unification_curve_a = global.krai_cc_s_c }
+		if = {
+			limit = { NOT = { check_variable = { global.krai_cc_s_p < 1 } } }
+			set_variable = { global.krai_conflict_india_unification_expired = 1 }
+			log = "KRAI-I22 india_unification: end day reached, natural convergence"
+		}
+		# A 方（HIN）
+		if = {
+			limit = { check_variable = { global.krai_conflict_india_unification_expired > 0 } }
+			set_variable = { global.krai_cc_s_c_this = 0 }
+		}
+		else = {
+			set_variable = { global.krai_cc_s_c_this = global.krai_conflict_india_unification_curve_a }
+		}
+		every_country = {
+			limit = { original_tag = HIN }
+			krai_conflicts_apply_curve_side = yes
+		}
+		# B 方（PRF/RAJ，反号；v1 简化 A vs B 两方，报告自由裁量项）
+		if = {
+			limit = { check_variable = { global.krai_conflict_india_unification_expired = 0 } }
+			set_variable = { global.krai_cc_s_c_this = { value = 0 subtract = global.krai_conflict_india_unification_curve_a } }
+		}
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = PRF
+					original_tag = RAJ
+				}
+			}
+			krai_conflicts_apply_curve_side = yes
+		}
+	}
+
+	# ================= 槽位单元 1/4（A=锚点国，B=锚点当前全部敌国） =================
+	# 顺序：skip 规则 → 快照（锚点须在战中：预置休眠、开战自动起算）→
+	# 计算/施加。skip=1（relevant 或被运行中命名曲线接管）→ 仅跟踪不施加。
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot1_tag = 0 } }
+			country_exists = global.krai_slot1_tag
+		}
+		# ---- skip 规则（契约 §四；施加门控，跟踪不受影响）----
+		var:global.krai_slot1_tag = {
+			set_variable = { global.krai_cc_s_skip = 0 }
+			# 规则 1：锚点 relevant（2WK 管辖 25 tag，防与 2WK 刷新链互写）
+			if = {
+				limit = { krai_is_relevant_country = yes }
+				set_variable = { global.krai_cc_s_skip = 1 }
+			}
+			# 规则 2：锚点属「曲线运行中」命名预设 A/B 方集合（接管则让位）
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_2acw_total > 0 }
+					check_variable = { global.krai_conflict_2acw_expired = 0 }
+					check_variable = { global.krai_conflict_2acw_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = USA
+							any_enemy_country = { original_tag = USA }
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_geaw_total > 0 }
+					check_variable = { global.krai_conflict_geaw_expired = 0 }
+					check_variable = { global.krai_conflict_geaw_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = JAP
+							original_tag = FNG
+							original_tag = CHI
+							original_tag = QIE
+							original_tag = LEP
+							original_tag = GEA
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_cairo_pact_total > 0 }
+					check_variable = { global.krai_conflict_cairo_pact_expired = 0 }
+					check_variable = { global.krai_conflict_cairo_pact_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = TUR
+							original_tag = EGY
+							original_tag = SAU
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_india_unification_total > 0 }
+					check_variable = { global.krai_conflict_india_unification_expired = 0 }
+					check_variable = { global.krai_conflict_india_unification_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = HIN
+							original_tag = PRF
+							original_tag = RAJ
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+		}
+		# ---- 快照（tag/duration 变更探测；锚点须在战中）----
+		if = {
+			limit = {
+				check_variable = { global.krai_slot1_duration > 0 }
+				OR = {
+					NOT = { check_variable = { global.krai_slot1_tag = global.krai_slot1_tag_seen } }
+					NOT = { check_variable = { global.krai_slot1_duration = global.krai_slot1_duration_seen } }
+				}
+				var:global.krai_slot1_tag = { has_war = yes }
+			}
+			set_variable = { global.krai_slot1_tag_seen = global.krai_slot1_tag }
+			set_variable = { global.krai_slot1_duration_seen = global.krai_slot1_duration }
+			set_variable = { global.krai_slot1_t0 = global.krai_day_seq }
+			set_variable = { global.krai_slot1_total = { value = global.krai_slot1_duration multiply = 30 } }
+			set_variable = { global.krai_slot1_end_day = { value = global.krai_day_seq add = global.krai_slot1_total } }
+			set_variable = { global.krai_slot1_expired = 0 }
+			set_variable = { global.krai_slot1_rolled_back = 0 }
+			log = "KRAI-I22 slot1: curve armed/re-armed"
+		}
+		# ---- 计算/施加 ----
+		if = {
+			limit = {
+				check_variable = { global.krai_slot1_total > 0 }
+				check_variable = { global.krai_slot1_rolled_back = 0 }
+				check_variable = { global.krai_slot1_expired = 0 }
+			}
+			set_variable = { global.krai_cc_s_t0 = global.krai_slot1_t0 }
+			set_variable = { global.krai_cc_s_total = global.krai_slot1_total }
+			set_variable = { global.krai_cc_s_arc = global.krai_slot1_arc }
+			set_variable = { global.krai_cc_s_ending = global.krai_slot1_ending }
+			krai_conflicts_compute_curve = yes
+			set_variable = { global.krai_slot1_progress = global.krai_cc_s_p }
+			set_variable = { global.krai_slot1_curve_a = global.krai_cc_s_c }
+			if = {
+				limit = { NOT = { check_variable = { global.krai_cc_s_p < 1 } } }
+				set_variable = { global.krai_slot1_expired = 1 }
+				log = "KRAI-I22 slot1: duration over, natural convergence"
+			}
+			# 施加/到期移除（skip=0 才碰修正：skip 槽从未施加，移除会误伤接管曲线）
+			if = {
+				limit = {
+					check_variable = { global.krai_cc_s_skip = 0 }
+					country_exists = global.krai_slot1_tag
+				}
+				var:global.krai_slot1_tag = {
+					# A 方（锚点国）：到期当周 c=0（移除），否则 +curve_a
+					if = {
+						limit = { check_variable = { global.krai_slot1_expired > 0 } }
+						set_variable = { global.krai_cc_s_c_this = 0 }
+					}
+					else = {
+						set_variable = { global.krai_cc_s_c_this = global.krai_slot1_curve_a }
+					}
+					krai_conflicts_apply_curve_side = yes
+					# B 方（锚点当前全部敌国，反号）
+					if = {
+						limit = { check_variable = { global.krai_slot1_expired = 0 } }
+						set_variable = { global.krai_cc_s_c_this = { value = 0 subtract = global.krai_slot1_curve_a } }
+					}
+					every_enemy_country = {
+						krai_conflicts_apply_curve_side = yes
+					}
+				}
+			}
+		}
+	}
+
+	# ================= 槽位单元 2/4 =================
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot2_tag = 0 } }
+			country_exists = global.krai_slot2_tag
+		}
+		var:global.krai_slot2_tag = {
+			set_variable = { global.krai_cc_s_skip = 0 }
+			if = {
+				limit = { krai_is_relevant_country = yes }
+				set_variable = { global.krai_cc_s_skip = 1 }
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_2acw_total > 0 }
+					check_variable = { global.krai_conflict_2acw_expired = 0 }
+					check_variable = { global.krai_conflict_2acw_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = USA
+							any_enemy_country = { original_tag = USA }
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_geaw_total > 0 }
+					check_variable = { global.krai_conflict_geaw_expired = 0 }
+					check_variable = { global.krai_conflict_geaw_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = JAP
+							original_tag = FNG
+							original_tag = CHI
+							original_tag = QIE
+							original_tag = LEP
+							original_tag = GEA
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_cairo_pact_total > 0 }
+					check_variable = { global.krai_conflict_cairo_pact_expired = 0 }
+					check_variable = { global.krai_conflict_cairo_pact_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = TUR
+							original_tag = EGY
+							original_tag = SAU
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_india_unification_total > 0 }
+					check_variable = { global.krai_conflict_india_unification_expired = 0 }
+					check_variable = { global.krai_conflict_india_unification_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = HIN
+							original_tag = PRF
+							original_tag = RAJ
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_slot2_duration > 0 }
+				OR = {
+					NOT = { check_variable = { global.krai_slot2_tag = global.krai_slot2_tag_seen } }
+					NOT = { check_variable = { global.krai_slot2_duration = global.krai_slot2_duration_seen } }
+				}
+				var:global.krai_slot2_tag = { has_war = yes }
+			}
+			set_variable = { global.krai_slot2_tag_seen = global.krai_slot2_tag }
+			set_variable = { global.krai_slot2_duration_seen = global.krai_slot2_duration }
+			set_variable = { global.krai_slot2_t0 = global.krai_day_seq }
+			set_variable = { global.krai_slot2_total = { value = global.krai_slot2_duration multiply = 30 } }
+			set_variable = { global.krai_slot2_end_day = { value = global.krai_day_seq add = global.krai_slot2_total } }
+			set_variable = { global.krai_slot2_expired = 0 }
+			set_variable = { global.krai_slot2_rolled_back = 0 }
+			log = "KRAI-I22 slot2: curve armed/re-armed"
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_slot2_total > 0 }
+				check_variable = { global.krai_slot2_rolled_back = 0 }
+				check_variable = { global.krai_slot2_expired = 0 }
+			}
+			set_variable = { global.krai_cc_s_t0 = global.krai_slot2_t0 }
+			set_variable = { global.krai_cc_s_total = global.krai_slot2_total }
+			set_variable = { global.krai_cc_s_arc = global.krai_slot2_arc }
+			set_variable = { global.krai_cc_s_ending = global.krai_slot2_ending }
+			krai_conflicts_compute_curve = yes
+			set_variable = { global.krai_slot2_progress = global.krai_cc_s_p }
+			set_variable = { global.krai_slot2_curve_a = global.krai_cc_s_c }
+			if = {
+				limit = { NOT = { check_variable = { global.krai_cc_s_p < 1 } } }
+				set_variable = { global.krai_slot2_expired = 1 }
+				log = "KRAI-I22 slot2: duration over, natural convergence"
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_cc_s_skip = 0 }
+					country_exists = global.krai_slot2_tag
+				}
+				var:global.krai_slot2_tag = {
+					if = {
+						limit = { check_variable = { global.krai_slot2_expired > 0 } }
+						set_variable = { global.krai_cc_s_c_this = 0 }
+					}
+					else = {
+						set_variable = { global.krai_cc_s_c_this = global.krai_slot2_curve_a }
+					}
+					krai_conflicts_apply_curve_side = yes
+					if = {
+						limit = { check_variable = { global.krai_slot2_expired = 0 } }
+						set_variable = { global.krai_cc_s_c_this = { value = 0 subtract = global.krai_slot2_curve_a } }
+					}
+					every_enemy_country = {
+						krai_conflicts_apply_curve_side = yes
+					}
+				}
+			}
+		}
+	}
+
+	# ================= 槽位单元 3/4 =================
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot3_tag = 0 } }
+			country_exists = global.krai_slot3_tag
+		}
+		var:global.krai_slot3_tag = {
+			set_variable = { global.krai_cc_s_skip = 0 }
+			if = {
+				limit = { krai_is_relevant_country = yes }
+				set_variable = { global.krai_cc_s_skip = 1 }
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_2acw_total > 0 }
+					check_variable = { global.krai_conflict_2acw_expired = 0 }
+					check_variable = { global.krai_conflict_2acw_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = USA
+							any_enemy_country = { original_tag = USA }
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_geaw_total > 0 }
+					check_variable = { global.krai_conflict_geaw_expired = 0 }
+					check_variable = { global.krai_conflict_geaw_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = JAP
+							original_tag = FNG
+							original_tag = CHI
+							original_tag = QIE
+							original_tag = LEP
+							original_tag = GEA
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_cairo_pact_total > 0 }
+					check_variable = { global.krai_conflict_cairo_pact_expired = 0 }
+					check_variable = { global.krai_conflict_cairo_pact_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = TUR
+							original_tag = EGY
+							original_tag = SAU
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_india_unification_total > 0 }
+					check_variable = { global.krai_conflict_india_unification_expired = 0 }
+					check_variable = { global.krai_conflict_india_unification_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = HIN
+							original_tag = PRF
+							original_tag = RAJ
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_slot3_duration > 0 }
+				OR = {
+					NOT = { check_variable = { global.krai_slot3_tag = global.krai_slot3_tag_seen } }
+					NOT = { check_variable = { global.krai_slot3_duration = global.krai_slot3_duration_seen } }
+				}
+				var:global.krai_slot3_tag = { has_war = yes }
+			}
+			set_variable = { global.krai_slot3_tag_seen = global.krai_slot3_tag }
+			set_variable = { global.krai_slot3_duration_seen = global.krai_slot3_duration }
+			set_variable = { global.krai_slot3_t0 = global.krai_day_seq }
+			set_variable = { global.krai_slot3_total = { value = global.krai_slot3_duration multiply = 30 } }
+			set_variable = { global.krai_slot3_end_day = { value = global.krai_day_seq add = global.krai_slot3_total } }
+			set_variable = { global.krai_slot3_expired = 0 }
+			set_variable = { global.krai_slot3_rolled_back = 0 }
+			log = "KRAI-I22 slot3: curve armed/re-armed"
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_slot3_total > 0 }
+				check_variable = { global.krai_slot3_rolled_back = 0 }
+				check_variable = { global.krai_slot3_expired = 0 }
+			}
+			set_variable = { global.krai_cc_s_t0 = global.krai_slot3_t0 }
+			set_variable = { global.krai_cc_s_total = global.krai_slot3_total }
+			set_variable = { global.krai_cc_s_arc = global.krai_slot3_arc }
+			set_variable = { global.krai_cc_s_ending = global.krai_slot3_ending }
+			krai_conflicts_compute_curve = yes
+			set_variable = { global.krai_slot3_progress = global.krai_cc_s_p }
+			set_variable = { global.krai_slot3_curve_a = global.krai_cc_s_c }
+			if = {
+				limit = { NOT = { check_variable = { global.krai_cc_s_p < 1 } } }
+				set_variable = { global.krai_slot3_expired = 1 }
+				log = "KRAI-I22 slot3: duration over, natural convergence"
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_cc_s_skip = 0 }
+					country_exists = global.krai_slot3_tag
+				}
+				var:global.krai_slot3_tag = {
+					if = {
+						limit = { check_variable = { global.krai_slot3_expired > 0 } }
+						set_variable = { global.krai_cc_s_c_this = 0 }
+					}
+					else = {
+						set_variable = { global.krai_cc_s_c_this = global.krai_slot3_curve_a }
+					}
+					krai_conflicts_apply_curve_side = yes
+					if = {
+						limit = { check_variable = { global.krai_slot3_expired = 0 } }
+						set_variable = { global.krai_cc_s_c_this = { value = 0 subtract = global.krai_slot3_curve_a } }
+					}
+					every_enemy_country = {
+						krai_conflicts_apply_curve_side = yes
+					}
+				}
+			}
+		}
+	}
+
+	# ================= 槽位单元 4/4 =================
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot4_tag = 0 } }
+			country_exists = global.krai_slot4_tag
+		}
+		var:global.krai_slot4_tag = {
+			set_variable = { global.krai_cc_s_skip = 0 }
+			if = {
+				limit = { krai_is_relevant_country = yes }
+				set_variable = { global.krai_cc_s_skip = 1 }
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_2acw_total > 0 }
+					check_variable = { global.krai_conflict_2acw_expired = 0 }
+					check_variable = { global.krai_conflict_2acw_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = USA
+							any_enemy_country = { original_tag = USA }
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_geaw_total > 0 }
+					check_variable = { global.krai_conflict_geaw_expired = 0 }
+					check_variable = { global.krai_conflict_geaw_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = JAP
+							original_tag = FNG
+							original_tag = CHI
+							original_tag = QIE
+							original_tag = LEP
+							original_tag = GEA
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_cairo_pact_total > 0 }
+					check_variable = { global.krai_conflict_cairo_pact_expired = 0 }
+					check_variable = { global.krai_conflict_cairo_pact_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = TUR
+							original_tag = EGY
+							original_tag = SAU
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_conflict_india_unification_total > 0 }
+					check_variable = { global.krai_conflict_india_unification_expired = 0 }
+					check_variable = { global.krai_conflict_india_unification_rolled_back = 0 }
+				}
+				if = {
+					limit = {
+						OR = {
+							original_tag = HIN
+							original_tag = PRF
+							original_tag = RAJ
+						}
+					}
+					set_variable = { global.krai_cc_s_skip = 1 }
+				}
+			}
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_slot4_duration > 0 }
+				OR = {
+					NOT = { check_variable = { global.krai_slot4_tag = global.krai_slot4_tag_seen } }
+					NOT = { check_variable = { global.krai_slot4_duration = global.krai_slot4_duration_seen } }
+				}
+				var:global.krai_slot4_tag = { has_war = yes }
+			}
+			set_variable = { global.krai_slot4_tag_seen = global.krai_slot4_tag }
+			set_variable = { global.krai_slot4_duration_seen = global.krai_slot4_duration }
+			set_variable = { global.krai_slot4_t0 = global.krai_day_seq }
+			set_variable = { global.krai_slot4_total = { value = global.krai_slot4_duration multiply = 30 } }
+			set_variable = { global.krai_slot4_end_day = { value = global.krai_day_seq add = global.krai_slot4_total } }
+			set_variable = { global.krai_slot4_expired = 0 }
+			set_variable = { global.krai_slot4_rolled_back = 0 }
+			log = "KRAI-I22 slot4: curve armed/re-armed"
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_slot4_total > 0 }
+				check_variable = { global.krai_slot4_rolled_back = 0 }
+				check_variable = { global.krai_slot4_expired = 0 }
+			}
+			set_variable = { global.krai_cc_s_t0 = global.krai_slot4_t0 }
+			set_variable = { global.krai_cc_s_total = global.krai_slot4_total }
+			set_variable = { global.krai_cc_s_arc = global.krai_slot4_arc }
+			set_variable = { global.krai_cc_s_ending = global.krai_slot4_ending }
+			krai_conflicts_compute_curve = yes
+			set_variable = { global.krai_slot4_progress = global.krai_cc_s_p }
+			set_variable = { global.krai_slot4_curve_a = global.krai_cc_s_c }
+			if = {
+				limit = { NOT = { check_variable = { global.krai_cc_s_p < 1 } } }
+				set_variable = { global.krai_slot4_expired = 1 }
+				log = "KRAI-I22 slot4: duration over, natural convergence"
+			}
+			if = {
+				limit = {
+					check_variable = { global.krai_cc_s_skip = 0 }
+					country_exists = global.krai_slot4_tag
+				}
+				var:global.krai_slot4_tag = {
+					if = {
+						limit = { check_variable = { global.krai_slot4_expired > 0 } }
+						set_variable = { global.krai_cc_s_c_this = 0 }
+					}
+					else = {
+						set_variable = { global.krai_cc_s_c_this = global.krai_slot4_curve_a }
+					}
+					krai_conflicts_apply_curve_side = yes
+					if = {
+						limit = { check_variable = { global.krai_slot4_expired = 0 } }
+						set_variable = { global.krai_cc_s_c_this = { value = 0 subtract = global.krai_slot4_curve_a } }
+					}
+					every_enemy_country = {
+						krai_conflicts_apply_curve_side = yes
+					}
+				}
+			}
+		}
+	}
+}
+
+# ============ 06 取消/回退 [P0]（curves_weekly 顶调；兼 I23「立即回退」入口） ============
+# 语义：消费 cancel 旗标 → seen 同步（防 weekly 快照当周重激活，重激活须改参数）
+# → 引擎变量清零（命名 rolled_back=1；槽位另 player_set=0）→ best-effort 移除
+# A/B 载体（enable=has_war + ch15 清理链兜底，和平国天然失效）。
+# 休眠单元（total=0）无曲线可撤：仅清 cancel 旗标，其余不动。
+
+krai_conflicts_cancel_preset = {
+	# ---- 命名 2acw（A=USA，B=USA 敌国动态）----
+	if = {
+		limit = { check_variable = { global.krai_conflict_2acw_cancel > 0 } }
+		set_variable = { global.krai_conflict_2acw_cancel = 0 }
+		if = {
+			limit = { check_variable = { global.krai_conflict_2acw_total > 0 } }
+			set_variable = { global.krai_conflict_2acw_end_days_seen = global.krai_conflict_2acw_end_days }
+			set_variable = { global.krai_conflict_2acw_rolled_back = 1 }
+			set_variable = { global.krai_conflict_2acw_progress = 0 }
+			set_variable = { global.krai_conflict_2acw_curve_a = 0 }
+			set_variable = { global.krai_cc_s_c_this = 0 }
+			every_country = {
+				limit = { original_tag = USA }
+				krai_conflicts_apply_curve_side = yes
+			}
+			every_country = {
+				limit = { original_tag = USA }
+				every_enemy_country = {
+					krai_conflicts_apply_curve_side = yes
+				}
+			}
+			log = "KRAI-I22 2acw: player cancelled preset"
+		}
+	}
+	# ---- 命名 geaw（A=JAP/FNG，B=CHI/QIE/LEP/GEA）----
+	if = {
+		limit = { check_variable = { global.krai_conflict_geaw_cancel > 0 } }
+		set_variable = { global.krai_conflict_geaw_cancel = 0 }
+		if = {
+			limit = { check_variable = { global.krai_conflict_geaw_total > 0 } }
+			set_variable = { global.krai_conflict_geaw_end_days_seen = global.krai_conflict_geaw_end_days }
+			set_variable = { global.krai_conflict_geaw_rolled_back = 1 }
+			set_variable = { global.krai_conflict_geaw_progress = 0 }
+			set_variable = { global.krai_conflict_geaw_curve_a = 0 }
+			set_variable = { global.krai_cc_s_c_this = 0 }
+			every_country = {
+				limit = {
+					OR = {
+						original_tag = JAP
+						original_tag = FNG
+					}
+				}
+				krai_conflicts_apply_curve_side = yes
+			}
+			every_country = {
+				limit = {
+					OR = {
+						original_tag = CHI
+						original_tag = QIE
+						original_tag = LEP
+						original_tag = GEA
+					}
+				}
+				krai_conflicts_apply_curve_side = yes
+			}
+			log = "KRAI-I22 geaw: player cancelled preset"
+		}
+	}
+	# ---- 命名 cairo_pact（A=TUR，B=EGY/SAU）----
+	if = {
+		limit = { check_variable = { global.krai_conflict_cairo_pact_cancel > 0 } }
+		set_variable = { global.krai_conflict_cairo_pact_cancel = 0 }
+		if = {
+			limit = { check_variable = { global.krai_conflict_cairo_pact_total > 0 } }
+			set_variable = { global.krai_conflict_cairo_pact_end_days_seen = global.krai_conflict_cairo_pact_end_days }
+			set_variable = { global.krai_conflict_cairo_pact_rolled_back = 1 }
+			set_variable = { global.krai_conflict_cairo_pact_progress = 0 }
+			set_variable = { global.krai_conflict_cairo_pact_curve_a = 0 }
+			set_variable = { global.krai_cc_s_c_this = 0 }
+			every_country = {
+				limit = { original_tag = TUR }
+				krai_conflicts_apply_curve_side = yes
+			}
+			every_country = {
+				limit = {
+					OR = {
+						original_tag = EGY
+						original_tag = SAU
+					}
+				}
+				krai_conflicts_apply_curve_side = yes
+			}
+			log = "KRAI-I22 cairo_pact: player cancelled preset"
+		}
+	}
+	# ---- 命名 india_unification（A=HIN，B=PRF/RAJ）----
+	if = {
+		limit = { check_variable = { global.krai_conflict_india_unification_cancel > 0 } }
+		set_variable = { global.krai_conflict_india_unification_cancel = 0 }
+		if = {
+			limit = { check_variable = { global.krai_conflict_india_unification_total > 0 } }
+			set_variable = { global.krai_conflict_india_unification_end_days_seen = global.krai_conflict_india_unification_end_days }
+			set_variable = { global.krai_conflict_india_unification_rolled_back = 1 }
+			set_variable = { global.krai_conflict_india_unification_progress = 0 }
+			set_variable = { global.krai_conflict_india_unification_curve_a = 0 }
+			set_variable = { global.krai_cc_s_c_this = 0 }
+			every_country = {
+				limit = { original_tag = HIN }
+				krai_conflicts_apply_curve_side = yes
+			}
+			every_country = {
+				limit = {
+					OR = {
+						original_tag = PRF
+						original_tag = RAJ
+					}
+				}
+				krai_conflicts_apply_curve_side = yes
+			}
+			log = "KRAI-I22 india_unification: player cancelled preset"
+		}
+	}
+	# ---- 槽位 1（A=锚点国，B=锚点当前全部敌国）----
+	if = {
+		limit = { check_variable = { global.krai_slot1_cancel > 0 } }
+		set_variable = { global.krai_slot1_cancel = 0 }
+		if = {
+			limit = { check_variable = { global.krai_slot1_total > 0 } }
+			set_variable = { global.krai_slot1_tag_seen = global.krai_slot1_tag }
+			set_variable = { global.krai_slot1_duration_seen = global.krai_slot1_duration }
+			set_variable = { global.krai_slot1_rolled_back = 1 }
+			set_variable = { global.krai_slot1_player_set = 0 }
+			set_variable = { global.krai_slot1_progress = 0 }
+			set_variable = { global.krai_slot1_curve_a = 0 }
+			if = {
+				limit = { country_exists = global.krai_slot1_tag }
+				var:global.krai_slot1_tag = {
+					set_variable = { global.krai_cc_s_c_this = 0 }
+					krai_conflicts_apply_curve_side = yes
+					every_enemy_country = {
+						krai_conflicts_apply_curve_side = yes
+					}
+				}
+			}
+			log = "KRAI-I22 slot1: player cancelled preset"
+		}
+	}
+	# ---- 槽位 2 ----
+	if = {
+		limit = { check_variable = { global.krai_slot2_cancel > 0 } }
+		set_variable = { global.krai_slot2_cancel = 0 }
+		if = {
+			limit = { check_variable = { global.krai_slot2_total > 0 } }
+			set_variable = { global.krai_slot2_tag_seen = global.krai_slot2_tag }
+			set_variable = { global.krai_slot2_duration_seen = global.krai_slot2_duration }
+			set_variable = { global.krai_slot2_rolled_back = 1 }
+			set_variable = { global.krai_slot2_player_set = 0 }
+			set_variable = { global.krai_slot2_progress = 0 }
+			set_variable = { global.krai_slot2_curve_a = 0 }
+			if = {
+				limit = { country_exists = global.krai_slot2_tag }
+				var:global.krai_slot2_tag = {
+					set_variable = { global.krai_cc_s_c_this = 0 }
+					krai_conflicts_apply_curve_side = yes
+					every_enemy_country = {
+						krai_conflicts_apply_curve_side = yes
+					}
+				}
+			}
+			log = "KRAI-I22 slot2: player cancelled preset"
+		}
+	}
+	# ---- 槽位 3 ----
+	if = {
+		limit = { check_variable = { global.krai_slot3_cancel > 0 } }
+		set_variable = { global.krai_slot3_cancel = 0 }
+		if = {
+			limit = { check_variable = { global.krai_slot3_total > 0 } }
+			set_variable = { global.krai_slot3_tag_seen = global.krai_slot3_tag }
+			set_variable = { global.krai_slot3_duration_seen = global.krai_slot3_duration }
+			set_variable = { global.krai_slot3_rolled_back = 1 }
+			set_variable = { global.krai_slot3_player_set = 0 }
+			set_variable = { global.krai_slot3_progress = 0 }
+			set_variable = { global.krai_slot3_curve_a = 0 }
+			if = {
+				limit = { country_exists = global.krai_slot3_tag }
+				var:global.krai_slot3_tag = {
+					set_variable = { global.krai_cc_s_c_this = 0 }
+					krai_conflicts_apply_curve_side = yes
+					every_enemy_country = {
+						krai_conflicts_apply_curve_side = yes
+					}
+				}
+			}
+			log = "KRAI-I22 slot3: player cancelled preset"
+		}
+	}
+	# ---- 槽位 4 ----
+	if = {
+		limit = { check_variable = { global.krai_slot4_cancel > 0 } }
+		set_variable = { global.krai_slot4_cancel = 0 }
+		if = {
+			limit = { check_variable = { global.krai_slot4_total > 0 } }
+			set_variable = { global.krai_slot4_tag_seen = global.krai_slot4_tag }
+			set_variable = { global.krai_slot4_duration_seen = global.krai_slot4_duration }
+			set_variable = { global.krai_slot4_rolled_back = 1 }
+			set_variable = { global.krai_slot4_player_set = 0 }
+			set_variable = { global.krai_slot4_progress = 0 }
+			set_variable = { global.krai_slot4_curve_a = 0 }
+			if = {
+				limit = { country_exists = global.krai_slot4_tag }
+				var:global.krai_slot4_tag = {
+					set_variable = { global.krai_cc_s_c_this = 0 }
+					krai_conflicts_apply_curve_side = yes
+					every_enemy_country = {
+						krai_conflicts_apply_curve_side = yes
+					}
+				}
+			}
+			log = "KRAI-I22 slot4: player cancelled preset"
+		}
+	}
+}
+
+# ============ 07 曲线系数计算原语 [P0]（读 scratch 输入 → 写 scratch 输出） ============
+# 输入：global.krai_cc_s_t0/_total/_arc/_ending；输出：cc_s_p（进度 0-1）、cc_s_c（±1 clamp）。
+# 形状（契约 §五 / ch11 §17 起承转合）：
+#   arc 1 先抑后扬 k1=−0.6/k4=+0.6；arc 3 先扬后抑 k1=+0.6/k4=−0.6；arc 0/2 均势 0/0。
+#   p≤0.75 起承转三段共线 k1→k4；p>0.75 合段 k4→E（ending 1→+0.8 / 2→0 / 3→−0.8 / 0→持平 k4）。
+# p<0 钳 0（day_seq 回绕防御）；p>1 由调用方 expired 门处理（本原语仅出数）。
+
+krai_conflicts_compute_curve = {
+	# d = day_seq − t0；p = d / total（total>0 由调用方守卫）
+	set_variable = { global.krai_cc_s_d = { value = global.krai_day_seq subtract = global.krai_cc_s_t0 } }
+	set_variable = { global.krai_cc_s_p = { value = global.krai_cc_s_d divide = global.krai_cc_s_total } }
+	if = {
+		limit = { check_variable = { global.krai_cc_s_p < 0 } }
+		set_variable = { global.krai_cc_s_p = 0 }
+	}
+	# 模板锚点 k1/k4
+	if = {
+		limit = { check_variable = { global.krai_cc_s_arc = 1 } }
+		set_variable = { global.krai_cc_s_k1 = -0.6 }
+		set_variable = { global.krai_cc_s_k4 = 0.6 }
+	}
+	else_if = {
+		limit = { check_variable = { global.krai_cc_s_arc = 3 } }
+		set_variable = { global.krai_cc_s_k1 = 0.6 }
+		set_variable = { global.krai_cc_s_k4 = -0.6 }
+	}
+	else = {
+		set_variable = { global.krai_cc_s_k1 = 0 }
+		set_variable = { global.krai_cc_s_k4 = 0 }
+	}
+	# 合段目标 E
+	if = {
+		limit = { check_variable = { global.krai_cc_s_ending = 1 } }
+		set_variable = { global.krai_cc_s_e = 0.8 }
+	}
+	else_if = {
+		limit = { check_variable = { global.krai_cc_s_ending = 2 } }
+		set_variable = { global.krai_cc_s_e = 0 }
+	}
+	else_if = {
+		limit = { check_variable = { global.krai_cc_s_ending = 3 } }
+		set_variable = { global.krai_cc_s_e = -0.8 }
+	}
+	else = {
+		set_variable = { global.krai_cc_s_e = global.krai_cc_s_k4 }
+	}
+	# 分段线性插值（值块链式按序求值）
+	if = {
+		limit = { NOT = { check_variable = { global.krai_cc_s_p > 0.75 } } }
+		# c = k1 + (k4 − k1) × (p / 0.75)
+		set_variable = { global.krai_cc_s_frac = { value = global.krai_cc_s_p divide = 0.75 } }
+		set_variable = { global.krai_cc_s_c = { value = global.krai_cc_s_k4 subtract = global.krai_cc_s_k1 multiply = global.krai_cc_s_frac } }
+		set_variable = { global.krai_cc_s_c = { value = global.krai_cc_s_k1 add = global.krai_cc_s_c } }
+	}
+	else = {
+		# c = k4 + (E − k4) × ((p − 0.75) × 4)
+		set_variable = { global.krai_cc_s_frac = { value = global.krai_cc_s_p subtract = 0.75 multiply = 4 } }
+		set_variable = { global.krai_cc_s_c = { value = global.krai_cc_s_e subtract = global.krai_cc_s_k4 multiply = global.krai_cc_s_frac } }
+		set_variable = { global.krai_cc_s_c = { value = global.krai_cc_s_k4 add = global.krai_cc_s_c } }
+	}
+	# clamp ±1（global 无 clamp_variable 先例，if 守卫式）
+	if = {
+		limit = { check_variable = { global.krai_cc_s_c > 1 } }
+		set_variable = { global.krai_cc_s_c = 1 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_cc_s_c < -1 } }
+		set_variable = { global.krai_cc_s_c = -1 }
+	}
+}
+
+# ============ 08 单国施加原语 [P0]（COUNTRY scope；读 global.krai_cc_s_c_this） ============
+# 三分支全间隔：任何调用必落「施加或移除」之一（换号/均势/到期/守卫拒绝均清双载体）。
+# 守卫（施加分支）：NOT relevant（防与 2WK 刷新链互写）+ has_war（与 dm enable 同源）。
+# 系数基准（I22 裁定，两步式 set 基准 + multiply ×|c|，krai_effects.txt:473/:513 同款）：
+#   counter      bt .10 / atk .08 / plan .10 / speed .06 / supply .12（多路 4 项默认 0 不写）
+#   overstretch  atk −.10 / bt −.08 / supply .15 / attr .05 / orgloss .10 /
+#                resist .02 / cg .10 / consc −.10 / ws −.08（各 × negc=|c_this|）
+
+krai_conflicts_apply_curve_side = {
+	# A 方优势（c_this > +0.05）：counter 加成
+	if = {
+		limit = { check_variable = { global.krai_cc_s_c_this > 0.05 } }
+		if = {
+			limit = {
+				NOT = { krai_is_relevant_country = yes }
+				has_war = yes
+			}
+			remove_dynamic_modifier = { modifier = krai_dm_overstretch }
+			set_variable = { krai_v_counter_bt = 0.10 }
+			multiply_variable = { krai_v_counter_bt = global.krai_cc_s_c_this }
+			set_variable = { krai_v_counter_atk = 0.08 }
+			multiply_variable = { krai_v_counter_atk = global.krai_cc_s_c_this }
+			set_variable = { krai_v_counter_plan = 0.10 }
+			multiply_variable = { krai_v_counter_plan = global.krai_cc_s_c_this }
+			set_variable = { krai_v_counter_speed = 0.06 }
+			multiply_variable = { krai_v_counter_speed = global.krai_cc_s_c_this }
+			set_variable = { krai_v_counter_supply = 0.12 }
+			multiply_variable = { krai_v_counter_supply = global.krai_cc_s_c_this }
+			add_dynamic_modifier = { modifier = krai_dm_counter }
+		}
+		else = {
+			krai_conflicts_remove_curve_mods = yes
+		}
+	}
+	# B 方优势（c_this < −0.05）：overstretch 过度扩张
+	else_if = {
+		limit = { check_variable = { global.krai_cc_s_c_this < -0.05 } }
+		if = {
+			limit = {
+				NOT = { krai_is_relevant_country = yes }
+				has_war = yes
+			}
+			set_variable = { global.krai_cc_s_negc = { value = 0 subtract = global.krai_cc_s_c_this } }
+			remove_dynamic_modifier = { modifier = krai_dm_counter }
+			set_variable = { krai_v_overstretch_atk = -0.10 }
+			multiply_variable = { krai_v_overstretch_atk = global.krai_cc_s_negc }
+			set_variable = { krai_v_overstretch_bt = -0.08 }
+			multiply_variable = { krai_v_overstretch_bt = global.krai_cc_s_negc }
+			set_variable = { krai_v_overstretch_supply = 0.15 }
+			multiply_variable = { krai_v_overstretch_supply = global.krai_cc_s_negc }
+			set_variable = { krai_v_overstretch_attr = 0.05 }
+			multiply_variable = { krai_v_overstretch_attr = global.krai_cc_s_negc }
+			set_variable = { krai_v_overstretch_orgloss = 0.10 }
+			multiply_variable = { krai_v_overstretch_orgloss = global.krai_cc_s_negc }
+			set_variable = { krai_v_overstretch_resist = 0.02 }
+			multiply_variable = { krai_v_overstretch_resist = global.krai_cc_s_negc }
+			set_variable = { krai_v_overstretch_cg = 0.10 }
+			multiply_variable = { krai_v_overstretch_cg = global.krai_cc_s_negc }
+			set_variable = { krai_v_overstretch_consc = -0.10 }
+			multiply_variable = { krai_v_overstretch_consc = global.krai_cc_s_negc }
+			set_variable = { krai_v_overstretch_ws = -0.08 }
+			multiply_variable = { krai_v_overstretch_ws = global.krai_cc_s_negc }
+			add_dynamic_modifier = { modifier = krai_dm_overstretch }
+		}
+		else = {
+			krai_conflicts_remove_curve_mods = yes
+		}
+	}
+	# 均势 / 到期 c=0 / 取消回退：双载体清除（|c_this| ≤ 0.05 = 纯跟踪）
+	else = {
+		krai_conflicts_remove_curve_mods = yes
+	}
+}
+
+# ============ 09 单国移除原语 [P0]（COUNTRY scope；裸式，无该 dm 时为无害空操作） ============
+
+krai_conflicts_remove_curve_mods = {
+	remove_dynamic_modifier = { modifier = krai_dm_counter }
+	remove_dynamic_modifier = { modifier = krai_dm_overstretch }
+}

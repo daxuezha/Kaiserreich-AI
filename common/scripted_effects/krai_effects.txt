@@ -1,0 +1,1697 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 核心引擎效果链（I6a，ch09 §2.1）
+# 文件：common/scripted_effects/krai_effects.txt
+##############################################################################
+# 用途：
+#   KRAI 核心引擎的全部 scripted_effect：初始化、强度换算、有效间隔重算、
+#   阶段机、手动重置、系数链计算、国家/州级修正施加与清理、自动补偿。
+#
+# 对接契约（Wave 1 只读依赖，全部已实读核对）：
+#   · common/scripted_triggers/krai_triggers.txt（I2）：6 个判定 trigger；
+#     判定链顺序 = east_buffer → ger → int → ent → rus（先命中先归属）。
+#   · common/dynamic_modifiers/krai_modifiers_country.txt（I3）：13 个
+#     krai_dm_*；本文件施加其中 11 个（krai_dm_total_war / krai_dm_levee
+#     为模板，无 ch08 分支表，v1 不施加——开放问题见报告）。
+#   · common/scripted_effects/krai_base_values.txt（I3b）：23 个 krai_base_*
+#     基准值表（全量赋值规则由该文件承担，本文件只调用）。
+#   · common/dynamic_modifiers/krai_modifiers_state.txt（I4）：12 个
+#     krai_state_*（11 具名 + krai_state_occupied），24 个州级插值变量。
+#   · common/ideas/krai_ideas.txt（I5）：krai_idea_total_war /
+#     krai_idea_paris_fallen / krai_idea_phase_2。
+#
+# 本文件 effect 全名清单（共 17 个）：
+#   01 krai_init_variables          全系统初始化（ch05 §2.2 唯一定义 + 扩展）
+#   02 krai_set_intensity_mult      强度枚举→乘数换算（ch03 §2.2 唯一换算点）
+#   03 krai_recalc_eff_intervals    有效间隔重算（ch05 §3.2）
+#   04 krai_clamp_intervals         间隔下限保护（< 1 一律钳为 1，ch05 §2.3 第 9 步）
+#   05 krai_check_phase_transition  阶段机（ch07 §2.2）
+#   06 krai_manual_reset            手动重置（出口 ②，ch12 decision 调用）
+#   07 krai_clear_country_modifiers 国家级修正清理链（12 remove + 2 ideas）
+#   08 krai_compute_coefficients    系数链统一计算（ch03 §3.7.5/§3.7.6）
+#   09 krai_add_fatigue             战后疲惫施加（ch15 B4：仅首次带 days）
+#   10 krai_add_buffer_defend       东欧缓冲防御施加（ch08 §7.2，Q10）
+#   11 krai_apply_country_modifiers 国家级修正分支施加（ch08 各表）
+#   12 krai_refresh_buffs           国家级周期刷新（clear → apply）
+#   13 krai_refresh_all             全量刷新（buffs + 州级 + 补偿）
+#   14 krai_apply_state_modifiers   州级修正施加（STATE scope，单州）
+#   15 krai_rebuild_state_mods      州级修正全量重建（12 关键州）
+#   16 krai_on_state_changed        占领变更钩子体（on_state_control_changed）
+#   17 krai_run_auto_compensation   四阵营自动补偿（ch03 §6）
+#
+# 裁决与偏差（相对 ch07/ch09/ch15 骨架的全部已裁决偏差，详见报告）：
+#   D1 疲惫不进清理链：krai_clear_country_modifiers 只移除 12 个修正
+#      （不含 krai_dm_fatigue）与 2 个 idea（不含 krai_idea_phase_2——
+#      该 idea 的 cancel 在 phase 离开 2 时自动移除）。理由 ch15 B4：
+#      周期 clear+re-add 会重置 1095 天计时器；krai_dm_fatigue 只在
+#      krai_add_fatigue 首次施加（带 days）+ krai_manual_reset 显式移除。
+#      （偏离 ch03 §6.1 的 13 remove 清单与 ch09 §2.1 骨架，已记录。）
+#   D2 check_variable 内联 >= 全项目零先例（vanilla 全库 grep）→ ch07
+#      自身骨架中的 >= 一律转 NOT { < } 包裹。
+#   D3 计算顺序：骨架的 clear → compute → apply 会在 apply 分支沿用
+#      上一分支残留的 tmp 系数 → 本文件改为 clear → apply，compute 内嵌
+#      在每个 apply 分支的基准赋值之后（基准 → 系数 → add）。
+#   D4 阶段机出口 ① 增加 phase > 0 守卫（ch09 版；ch07 版只有 < 5），
+#      防止手动重置后 KR 残留旗标把 phase 0 直接推到 5。
+#   D5 阶段机 1→2/2→3/3→4 的 any_country 加 krai_is_relevant_country
+#      过滤（ch07 §6 边界裁决：日本/第三方胜败不推动阶段）。
+#   D6 krai_init_variables 在 ch05 §2.2 精确清单外补初始化缺口：
+#      ch07 §2.3 四阈值（不补则 1→2 恒真）、13 个 krai_coef_*（不补则
+#      全部乘 0 归零）、krai_phase4_mult / krai_autobalance_locked /
+#      krai_scenario_forced / krai_imbalance_current / krai_advantage_bloc、
+#      剧本 A（默认 scenario = 1）系数表 16 项（I6b/切换端负责改写）；
+#      I6d 追补两项：krai_enable_ai_strategy（I11 移交 L1，默认 1=开）、
+#      krai_weakening_over_days（ch06 §2.2 闸门计数运行态）。
+#   D7 州级修正按 I4 已交付契约拆分：krai_rebuild_state_mods（全量
+#      every_state）与 krai_apply_state_modifiers（STATE scope 单州）；
+#      ch09 骨架顶层 krai_apply_state_modifiers = yes 调用由前者取代。
+#   D8 krai_manual_reset 的 every_country 不加过滤（骨架原样：内战
+#      继承国/已吞并 tag 的残留变量一并清理）。
+#
+# 语法核实（官方文档实查 + vanilla/KR 实证，本文件全部写法有据）：
+#   · set_variable 值块四则：effects 文档 set_variable 条目原文示例
+#     `num_dogs = { value = num_cats multiply = 2 add = 1 }`（add/multiply/
+#     subtract/divide 均在列）；subtract 变量右值实证 vanilla
+#     INS_scripted_effects.txt:2610。
+#   · multiply_variable / add_to_variable 变量右值：KR
+#     RAJ_GOE_scripted_effects.txt:491（add_to_variable = { civs =
+#     num_of_civilian_factories }）；ch03:350（multiply_variable = { var =
+#     coef } 形式）。
+#   · clamp_variable（country 变量）：effects 文档 2696（min/max 可省略
+#     一侧）；KR 02_Central America effects 实证（ch03 §3.7.3 引）。
+#     global.* 变量无 clamp 先例 → 间隔钳制改用 if 守卫（见 04）。
+#   · add_dynamic_modifier 带 days = 官方文档「Updates the cooldown if
+#     exists」+ KR china_morale_dm 实证；has_dynamic_modifier 块式实证
+#     KR 01 China decisions.txt:7751。
+#   · bare 动态变量右值：num_owned_states / num_controlled_states /
+#     num_of_civilian_factories / surrender_progress（dynamic_variables
+#     文档 677/548/611 实查在列）。
+#   · set_variable = { 名 = THIS }（国家引用入变量）：KR
+#     00_scripted_peace_effects.txt:11 实证。
+#   · state = <id> 触发器（STATE scope）：triggers 文档 7639。
+#   · check_variable 短式仅 = / > / <（triggers 文档 2136-2158）。
+##############################################################################
+
+# ============ 01 初始化（ch05 §2.2 精确清单 + D6 扩展） ============
+
+krai_init_variables = {
+	if = {
+		limit = { NOT = { has_global_flag = krai_initialized } }
+		# ---- 全局状态（ch05 §2.2 原样）----
+		set_variable = { global.krai_phase = 0 }
+		set_variable = { global.krai_intensity = 1 }
+		set_variable = { global.krai_scenario = 1 }
+		# R6-W2D：global.krai_panel_on 随旧决议面板退役移除（零读者）；
+		# 新 UI 开关 = global.krai_ui_panel_on（krai_ui_init，krai_cfx.txt:44）
+		# ---- 削弱机制参数（ch06 §1.2；须先于 krai_set_intensity_mult）----
+		set_variable = { global.krai_weakening_enabled = 1 }
+		set_variable = { global.krai_weakening_gate_days = 14 }
+		set_variable = { global.krai_weakening_threshold = 0.30 }
+		# ---- 模块间隔默认值（ch05 §3 清单）----
+		set_variable = { global.krai_interval_phase = 1 }
+		set_variable = { global.krai_interval_buff = 90 }
+		set_variable = { global.krai_interval_state_mods = 90 }
+		set_variable = { global.krai_interval_compensation = 7 }
+		set_variable = { global.krai_interval_weakening = 1 }
+		set_variable = { global.krai_interval_transfer = 1 }
+		set_variable = { global.krai_interval_integrity = 1 }
+		# ---- I24 补（R3 接线，I20/I21 报告契约 ③-2/②）：军通/装备支援
+		#      月扫间隔默认 30 天（ch16 §2.3/§6）；冲突月扫/周曲线间隔
+		#      （krai_interval_conflict=30 / _curve=7）与计数器归
+		#      krai_conflicts_init（krai_conflicts.txt 01，on_startup 幂等），
+		#      此处不重复初始化 ----
+		set_variable = { global.krai_interval_milaccess = 30 }
+		set_variable = { global.krai_interval_aid = 30 }
+		# ---- 模块计数器清零 ----
+		set_variable = { global.krai_counter_phase = 0 }
+		set_variable = { global.krai_counter_buff = 0 }
+		set_variable = { global.krai_counter_state_mods = 0 }
+		set_variable = { global.krai_counter_compensation = 0 }
+		set_variable = { global.krai_counter_weakening = 0 }
+		set_variable = { global.krai_counter_transfer = 0 }
+		set_variable = { global.krai_counter_integrity = 0 }
+		set_variable = { global.krai_counter_milaccess = 0 }
+		set_variable = { global.krai_counter_aid = 0 }
+		# ---- 阶段机运行时计数器（ch07 §2.3）----
+		set_variable = { global.krai_phase1_days = 0 }
+		# ---- D6：阶段阈值初始化缺口闭合（ch07 §2.3 唯一表；不补则
+		#      未设阈值读 0，1→2 的天数门槛恒真）----
+		set_variable = { global.krai_phase12_days = 180 }
+		set_variable = { global.krai_phase12_sp = 0.12 }
+		set_variable = { global.krai_phase23_sp = 0.35 }
+		set_variable = { global.krai_phase34_sp = 0.70 }
+		# ---- D6：13 个参数系数（ch03 §3.7.4；默认 1.0，I18 调优入口。
+		#      krai_coef_resource 当前无消费者（预留，见报告）----
+		set_variable = { global.krai_coef_land_attack = 1.0 }
+		set_variable = { global.krai_coef_land_defence = 1.0 }
+		set_variable = { global.krai_coef_land_mobility = 1.0 }
+		set_variable = { global.krai_coef_land_logistics = 1.0 }
+		set_variable = { global.krai_coef_naval_combat = 1.0 }
+		set_variable = { global.krai_coef_naval_detection = 1.0 }
+		set_variable = { global.krai_coef_naval_invasion = 1.0 }
+		set_variable = { global.krai_coef_air_combat = 1.0 }
+		set_variable = { global.krai_coef_air_efficiency = 1.0 }
+		set_variable = { global.krai_coef_industry = 1.0 }
+		set_variable = { global.krai_coef_manpower = 1.0 }
+		set_variable = { global.krai_coef_resource = 1.0 }
+		set_variable = { global.krai_coef_fuel = 1.0 }
+		# ---- D6：运行时扩展变量 ----
+		set_variable = { global.krai_phase4_mult = 1.25 }
+		set_variable = { global.krai_autobalance_locked = 0 }
+		set_variable = { global.krai_scenario_forced = 0 }
+		set_variable = { global.krai_imbalance_current = 0 }
+		set_variable = { global.krai_advantage_bloc = 0 }
+		# ---- I14 补（P0-2）：自然日序号与阶段推进时戳互斥对。
+		#      day_seq 由调度器每日递增（krai_scheduler.txt 顶部）；
+		#      phase_adv_seq 在 05 阶段机实际推进时盖章 = day_seq，
+		#      守卫保证每自然日至多推进 1 级 ----
+		set_variable = { global.krai_day_seq = 0 }
+		set_variable = { global.krai_phase_adv_seq = 0 }
+		# ---- I6d 补（I11 移交 L1，报告_I11.md 遗留）：ai_strategy 总开关
+		#      初始化。默认 1 = 开：方案 B 战时扩军为 ch13 §5 第一期（当前）
+		#      交付物，设计意图随 mod 生效；为 0（或未设，未设读 0）时
+		#      krai_wartime_expansion 整体失效，等价「原版 KR」（安全阀，
+		#      ch02 §9.9）----
+		set_variable = { global.krai_enable_ai_strategy = 1 }
+		# ---- I6d 补（ch06 §2.2 配套变量）：削弱闸门超标计数运行态
+		#      初始化（写入方 = krai_levers.txt 01）----
+		set_variable = { global.krai_weakening_over_days = 0 }
+		# ---- I24 补（R3 装备支援总开关，I21 报告 ② 移交；krai_aid.txt 01
+		#      按「≠0 即开」fail-safe 读法，显式置 0 才停；默认 1 = 开，
+		#      裁决 7「保留」。ch12 开关决议待后续波次 ----
+		set_variable = { global.krai_aid_enabled = 1 }
+		# ---- D6：剧本 A「帝国黄昏」系数表（默认 scenario = 1，ch11 §4.3；
+		#      剧本切换（I6b/ch12）负责整体改写这 16 项 ----
+		set_variable = { global.krai_scn_ger_p1 = 1.2 }
+		set_variable = { global.krai_scn_int_p1 = 1.0 }
+		set_variable = { global.krai_scn_ent_p1 = 0.9 }
+		set_variable = { global.krai_scn_rus_p1 = 1.0 }
+		set_variable = { global.krai_scn_ger_p2 = 1.0 }
+		set_variable = { global.krai_scn_int_p2 = 1.0 }
+		set_variable = { global.krai_scn_ent_p2 = 1.0 }
+		set_variable = { global.krai_scn_rus_p2 = 1.0 }
+		set_variable = { global.krai_scn_ger_p3 = 0.7 }
+		set_variable = { global.krai_scn_int_p3 = 1.3 }
+		set_variable = { global.krai_scn_ent_p3 = 1.1 }
+		set_variable = { global.krai_scn_rus_p3 = 1.1 }
+		set_variable = { global.krai_scn_ger_p4 = 0.5 }
+		set_variable = { global.krai_scn_int_p4 = 1.5 }
+		set_variable = { global.krai_scn_ent_p4 = 1.2 }
+		set_variable = { global.krai_scn_rus_p4 = 1.2 }
+		# ---- 收尾（ch05 §2.2 原样）----
+		krai_set_intensity_mult = yes
+		krai_recalc_eff_intervals = yes
+		# I6b 接线契约 1（报告_I6b.md 遗留 2）：剧本层幂等初始化。
+		# 不接则 16 个 krai_scn_* 系数变量悬空（未定义按 0 参与运算），
+		# 系数连乘链把全部修正乘成 0 —— mod 静默失效
+		krai_init_scenario_layer = yes
+		set_global_flag = krai_initialized
+	}
+}
+
+# ============ 02 强度乘数换算（ch03 §2.2 唯一换算点） ============
+
+krai_set_intensity_mult = {
+	if = {
+		limit = { check_variable = { global.krai_intensity = 0 } }
+		set_variable = { global.krai_intensity_mult = 0.6 }
+	}
+	else_if = {
+		limit = { check_variable = { global.krai_intensity = 1 } }
+		set_variable = { global.krai_intensity_mult = 1.0 }
+	}
+	else_if = {
+		limit = { check_variable = { global.krai_intensity = 2 } }
+		set_variable = { global.krai_intensity_mult = 1.5 }
+	}
+	# 防御分支：枚举被外部写坏时回落标准档
+	else = {
+		set_variable = { global.krai_intensity_mult = 1.0 }
+	}
+	# 同步削弱机制生效阈值（ch03 §2.2 / ch06 §1.2：阈值随乘数反向缩放）
+	set_variable = { global.krai_weakening_threshold_eff = { value = global.krai_weakening_threshold divide = global.krai_intensity_mult } }
+}
+
+# ============ 03 有效间隔重算（ch05 §3.2） ============
+# 规则：eff = 覆盖变量 krai_interval_<模块>_p<phase>（已设且 > 0）否则基础值。
+# 默认不设任何覆盖变量（未设读 0 → 走基础值）。
+
+krai_recalc_eff_intervals = {
+	# --- 模块 1：phase ---
+	set_variable = { global.krai_eff_interval_phase = global.krai_interval_phase }
+	if = { limit = { check_variable = { global.krai_phase = 0 } check_variable = { global.krai_interval_phase_p0 > 0 } } set_variable = { global.krai_eff_interval_phase = global.krai_interval_phase_p0 } }
+	if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_interval_phase_p1 > 0 } } set_variable = { global.krai_eff_interval_phase = global.krai_interval_phase_p1 } }
+	if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_interval_phase_p2 > 0 } } set_variable = { global.krai_eff_interval_phase = global.krai_interval_phase_p2 } }
+	if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_interval_phase_p3 > 0 } } set_variable = { global.krai_eff_interval_phase = global.krai_interval_phase_p3 } }
+	if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_interval_phase_p4 > 0 } } set_variable = { global.krai_eff_interval_phase = global.krai_interval_phase_p4 } }
+	if = { limit = { check_variable = { global.krai_phase = 5 } check_variable = { global.krai_interval_phase_p5 > 0 } } set_variable = { global.krai_eff_interval_phase = global.krai_interval_phase_p5 } }
+	# --- 模块 2：buff ---
+	set_variable = { global.krai_eff_interval_buff = global.krai_interval_buff }
+	if = { limit = { check_variable = { global.krai_phase = 0 } check_variable = { global.krai_interval_buff_p0 > 0 } } set_variable = { global.krai_eff_interval_buff = global.krai_interval_buff_p0 } }
+	if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_interval_buff_p1 > 0 } } set_variable = { global.krai_eff_interval_buff = global.krai_interval_buff_p1 } }
+	if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_interval_buff_p2 > 0 } } set_variable = { global.krai_eff_interval_buff = global.krai_interval_buff_p2 } }
+	if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_interval_buff_p3 > 0 } } set_variable = { global.krai_eff_interval_buff = global.krai_interval_buff_p3 } }
+	if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_interval_buff_p4 > 0 } } set_variable = { global.krai_eff_interval_buff = global.krai_interval_buff_p4 } }
+	if = { limit = { check_variable = { global.krai_phase = 5 } check_variable = { global.krai_interval_buff_p5 > 0 } } set_variable = { global.krai_eff_interval_buff = global.krai_interval_buff_p5 } }
+	# --- 模块 3：state_mods ---
+	set_variable = { global.krai_eff_interval_state_mods = global.krai_interval_state_mods }
+	if = { limit = { check_variable = { global.krai_phase = 0 } check_variable = { global.krai_interval_state_mods_p0 > 0 } } set_variable = { global.krai_eff_interval_state_mods = global.krai_interval_state_mods_p0 } }
+	if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_interval_state_mods_p1 > 0 } } set_variable = { global.krai_eff_interval_state_mods = global.krai_interval_state_mods_p1 } }
+	if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_interval_state_mods_p2 > 0 } } set_variable = { global.krai_eff_interval_state_mods = global.krai_interval_state_mods_p2 } }
+	if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_interval_state_mods_p3 > 0 } } set_variable = { global.krai_eff_interval_state_mods = global.krai_interval_state_mods_p3 } }
+	if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_interval_state_mods_p4 > 0 } } set_variable = { global.krai_eff_interval_state_mods = global.krai_interval_state_mods_p4 } }
+	if = { limit = { check_variable = { global.krai_phase = 5 } check_variable = { global.krai_interval_state_mods_p5 > 0 } } set_variable = { global.krai_eff_interval_state_mods = global.krai_interval_state_mods_p5 } }
+	# --- 模块 4：compensation ---
+	set_variable = { global.krai_eff_interval_compensation = global.krai_interval_compensation }
+	if = { limit = { check_variable = { global.krai_phase = 0 } check_variable = { global.krai_interval_compensation_p0 > 0 } } set_variable = { global.krai_eff_interval_compensation = global.krai_interval_compensation_p0 } }
+	if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_interval_compensation_p1 > 0 } } set_variable = { global.krai_eff_interval_compensation = global.krai_interval_compensation_p1 } }
+	if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_interval_compensation_p2 > 0 } } set_variable = { global.krai_eff_interval_compensation = global.krai_interval_compensation_p2 } }
+	if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_interval_compensation_p3 > 0 } } set_variable = { global.krai_eff_interval_compensation = global.krai_interval_compensation_p3 } }
+	if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_interval_compensation_p4 > 0 } } set_variable = { global.krai_eff_interval_compensation = global.krai_interval_compensation_p4 } }
+	if = { limit = { check_variable = { global.krai_phase = 5 } check_variable = { global.krai_interval_compensation_p5 > 0 } } set_variable = { global.krai_eff_interval_compensation = global.krai_interval_compensation_p5 } }
+	# --- 模块 5：weakening ---
+	set_variable = { global.krai_eff_interval_weakening = global.krai_interval_weakening }
+	if = { limit = { check_variable = { global.krai_phase = 0 } check_variable = { global.krai_interval_weakening_p0 > 0 } } set_variable = { global.krai_eff_interval_weakening = global.krai_interval_weakening_p0 } }
+	if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_interval_weakening_p1 > 0 } } set_variable = { global.krai_eff_interval_weakening = global.krai_interval_weakening_p1 } }
+	if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_interval_weakening_p2 > 0 } } set_variable = { global.krai_eff_interval_weakening = global.krai_interval_weakening_p2 } }
+	if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_interval_weakening_p3 > 0 } } set_variable = { global.krai_eff_interval_weakening = global.krai_interval_weakening_p3 } }
+	if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_interval_weakening_p4 > 0 } } set_variable = { global.krai_eff_interval_weakening = global.krai_interval_weakening_p4 } }
+	if = { limit = { check_variable = { global.krai_phase = 5 } check_variable = { global.krai_interval_weakening_p5 > 0 } } set_variable = { global.krai_eff_interval_weakening = global.krai_interval_weakening_p5 } }
+	# --- 模块 6：transfer ---
+	set_variable = { global.krai_eff_interval_transfer = global.krai_interval_transfer }
+	if = { limit = { check_variable = { global.krai_phase = 0 } check_variable = { global.krai_interval_transfer_p0 > 0 } } set_variable = { global.krai_eff_interval_transfer = global.krai_interval_transfer_p0 } }
+	if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_interval_transfer_p1 > 0 } } set_variable = { global.krai_eff_interval_transfer = global.krai_interval_transfer_p1 } }
+	if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_interval_transfer_p2 > 0 } } set_variable = { global.krai_eff_interval_transfer = global.krai_interval_transfer_p2 } }
+	if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_interval_transfer_p3 > 0 } } set_variable = { global.krai_eff_interval_transfer = global.krai_interval_transfer_p3 } }
+	if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_interval_transfer_p4 > 0 } } set_variable = { global.krai_eff_interval_transfer = global.krai_interval_transfer_p4 } }
+	if = { limit = { check_variable = { global.krai_phase = 5 } check_variable = { global.krai_interval_transfer_p5 > 0 } } set_variable = { global.krai_eff_interval_transfer = global.krai_interval_transfer_p5 } }
+	# --- 模块 7：integrity ---
+	set_variable = { global.krai_eff_interval_integrity = global.krai_interval_integrity }
+	if = { limit = { check_variable = { global.krai_phase = 0 } check_variable = { global.krai_interval_integrity_p0 > 0 } } set_variable = { global.krai_eff_interval_integrity = global.krai_interval_integrity_p0 } }
+	if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_interval_integrity_p1 > 0 } } set_variable = { global.krai_eff_interval_integrity = global.krai_interval_integrity_p1 } }
+	if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_interval_integrity_p2 > 0 } } set_variable = { global.krai_eff_interval_integrity = global.krai_interval_integrity_p2 } }
+	if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_interval_integrity_p3 > 0 } } set_variable = { global.krai_eff_interval_integrity = global.krai_interval_integrity_p3 } }
+	if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_interval_integrity_p4 > 0 } } set_variable = { global.krai_eff_interval_integrity = global.krai_interval_integrity_p4 } }
+	if = { limit = { check_variable = { global.krai_phase = 5 } check_variable = { global.krai_interval_integrity_p5 > 0 } } set_variable = { global.krai_eff_interval_integrity = global.krai_interval_integrity_p5 } }
+	# --- I24 补（模块 8：milaccess，R3 军通月扫；沿 I20 报告 ③-2 的
+	#     krai_eff_interval_* 模式；阶段覆盖变量预留，默认不设走基础值）---
+	set_variable = { global.krai_eff_interval_milaccess = global.krai_interval_milaccess }
+	if = { limit = { check_variable = { global.krai_phase = 0 } check_variable = { global.krai_interval_milaccess_p0 > 0 } } set_variable = { global.krai_eff_interval_milaccess = global.krai_interval_milaccess_p0 } }
+	if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_interval_milaccess_p1 > 0 } } set_variable = { global.krai_eff_interval_milaccess = global.krai_interval_milaccess_p1 } }
+	if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_interval_milaccess_p2 > 0 } } set_variable = { global.krai_eff_interval_milaccess = global.krai_interval_milaccess_p2 } }
+	if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_interval_milaccess_p3 > 0 } } set_variable = { global.krai_eff_interval_milaccess = global.krai_interval_milaccess_p3 } }
+	if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_interval_milaccess_p4 > 0 } } set_variable = { global.krai_eff_interval_milaccess = global.krai_interval_milaccess_p4 } }
+	if = { limit = { check_variable = { global.krai_phase = 5 } check_variable = { global.krai_interval_milaccess_p5 > 0 } } set_variable = { global.krai_eff_interval_milaccess = global.krai_interval_milaccess_p5 } }
+}
+
+# ============ 04 间隔下限保护（ch05 §2.3 第 9 步） ============
+# global.* 无 clamp_variable 先例 → 用 if 守卫钳制（任何间隔 < 1 一律为 1）。
+
+krai_clamp_intervals = {
+	if = { limit = { check_variable = { global.krai_interval_phase < 1 } } set_variable = { global.krai_interval_phase = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_buff < 1 } } set_variable = { global.krai_interval_buff = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_state_mods < 1 } } set_variable = { global.krai_interval_state_mods = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_compensation < 1 } } set_variable = { global.krai_interval_compensation = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_weakening < 1 } } set_variable = { global.krai_interval_weakening = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_transfer < 1 } } set_variable = { global.krai_interval_transfer = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_integrity < 1 } } set_variable = { global.krai_interval_integrity = 1 } }
+	# ---- I24 补（R3 四模块间隔同规钳位：milaccess/aid 归本文件 01 init，
+	#      conflict/curve 归 krai_conflicts_init；未初始化旧档读 0 → 钳为 1
+	#      = 每日执行，与 I22 待实测项 1「幂等无害降级」语义一致）----
+	if = { limit = { check_variable = { global.krai_interval_milaccess < 1 } } set_variable = { global.krai_interval_milaccess = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_aid < 1 } } set_variable = { global.krai_interval_aid = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_conflict < 1 } } set_variable = { global.krai_interval_conflict = 1 } }
+	if = { limit = { check_variable = { global.krai_interval_curve < 1 } } set_variable = { global.krai_interval_curve = 1 } }
+	if = { limit = { check_variable = { global.krai_eff_interval_phase < 1 } } set_variable = { global.krai_eff_interval_phase = 1 } }
+	if = { limit = { check_variable = { global.krai_eff_interval_buff < 1 } } set_variable = { global.krai_eff_interval_buff = 1 } }
+	if = { limit = { check_variable = { global.krai_eff_interval_state_mods < 1 } } set_variable = { global.krai_eff_interval_state_mods = 1 } }
+	if = { limit = { check_variable = { global.krai_eff_interval_compensation < 1 } } set_variable = { global.krai_eff_interval_compensation = 1 } }
+	if = { limit = { check_variable = { global.krai_eff_interval_weakening < 1 } } set_variable = { global.krai_eff_interval_weakening = 1 } }
+	if = { limit = { check_variable = { global.krai_eff_interval_transfer < 1 } } set_variable = { global.krai_eff_interval_transfer = 1 } }
+	if = { limit = { check_variable = { global.krai_eff_interval_integrity < 1 } } set_variable = { global.krai_eff_interval_integrity = 1 } }
+	if = { limit = { check_variable = { global.krai_eff_interval_milaccess < 1 } } set_variable = { global.krai_eff_interval_milaccess = 1 } }
+}
+
+# ============ 05 阶段机（ch07 §2.2 + D2/D4/D5 + I14 P0-2 互斥） ============
+# I14 P0-2：每分支带 phase_adv_seq < day_seq 守卫、实际推进时盖章
+# （初始化 = 本文件 01 D6；day_seq 递增 = krai_scheduler.txt 顶部），
+# 保证每自然日至多推进 1 级——堵 on_peace 多国同 tick 级联（2→3→4）
+# 与调度器+on_peace 同日双推（报告_I14.md P0-2）。
+
+krai_check_phase_transition = {
+	# ---- 出口 ①：2WK 结束 → 任意阶段直接跳 5（D4：加 phase > 0 守卫）----
+	if = {
+		limit = {
+			has_global_flag = second_weltkrieg_has_ended
+			check_variable = { global.krai_phase > 0 }
+			check_variable = { global.krai_phase < 5 }
+			check_variable = { global.krai_phase_adv_seq < global.krai_day_seq }
+		}
+		set_variable = { global.krai_phase = 5 }
+		set_variable = { global.krai_phase_adv_seq = global.krai_day_seq }
+		set_global_flag = { flag = krai_phase_changed value = 1 days = 2 }
+	}
+	# ---- 0 -> 1 ----
+	else_if = {
+		limit = {
+			check_variable = { global.krai_phase = 0 }
+			has_global_flag = second_weltkrieg_has_started
+			check_variable = { global.krai_phase_adv_seq < global.krai_day_seq }
+		}
+		set_variable = { global.krai_phase = 1 }
+		set_variable = { global.krai_phase_adv_seq = global.krai_day_seq }
+		set_variable = { global.krai_phase1_days = 0 }
+		set_global_flag = { flag = krai_phase_changed value = 1 days = 2 }
+	}
+	# ---- 1 -> 2：开满 krai_phase12_days 天，或任一参战主要国受挫 ----
+	else_if = {
+		limit = {
+			check_variable = { global.krai_phase = 1 }
+			OR = {
+				# D2：ch07 原文的 >= 内联无先例 → NOT { < } 包裹
+				NOT = { check_variable = { global.krai_phase1_days < global.krai_phase12_days } }
+				any_country = {
+					has_war = yes
+					is_major = yes
+					krai_is_relevant_country = yes
+					check_variable = { surrender_progress > global.krai_phase12_sp }
+				}
+			}
+			check_variable = { global.krai_phase_adv_seq < global.krai_day_seq }
+		}
+		set_variable = { global.krai_phase = 2 }
+		set_variable = { global.krai_phase_adv_seq = global.krai_day_seq }
+		set_global_flag = { flag = krai_phase_changed value = 1 days = 2 }
+		# phase 2 标记 idea：全部管辖国（含玩家，I5 契约）
+		every_country = {
+			limit = { krai_is_relevant_country = yes }
+			add_ideas = krai_idea_phase_2
+		}
+	}
+	# ---- 2 -> 3 ----
+	else_if = {
+		limit = {
+			check_variable = { global.krai_phase = 2 }
+			any_country = {
+				has_war = yes
+				is_major = yes
+				krai_is_relevant_country = yes
+				check_variable = { surrender_progress > global.krai_phase23_sp }
+			}
+			check_variable = { global.krai_phase_adv_seq < global.krai_day_seq }
+		}
+		set_variable = { global.krai_phase = 3 }
+		set_variable = { global.krai_phase_adv_seq = global.krai_day_seq }
+		set_global_flag = { flag = krai_phase_changed value = 1 days = 2 }
+	}
+	# ---- 3 -> 4 ----
+	else_if = {
+		limit = {
+			check_variable = { global.krai_phase = 3 }
+			any_country = {
+				has_war = yes
+				is_major = yes
+				krai_is_relevant_country = yes
+				check_variable = { surrender_progress > global.krai_phase34_sp }
+			}
+			check_variable = { global.krai_phase_adv_seq < global.krai_day_seq }
+		}
+		set_variable = { global.krai_phase = 4 }
+		set_variable = { global.krai_phase_adv_seq = global.krai_day_seq }
+		set_global_flag = { flag = krai_phase_changed value = 1 days = 2 }
+	}
+}
+
+# ============ 06 手动重置（出口 ②，ch12 decision 调用；D8） ============
+
+krai_manual_reset = {
+	set_variable = { global.krai_phase = 0 }
+	set_variable = { global.krai_phase1_days = 0 }
+	set_variable = { global.krai_counter_phase = 0 }
+	set_variable = { global.krai_counter_buff = 0 }
+	set_variable = { global.krai_counter_state_mods = 0 }
+	set_variable = { global.krai_counter_compensation = 0 }
+	set_variable = { global.krai_counter_weakening = 0 }
+	set_variable = { global.krai_counter_transfer = 0 }
+	set_variable = { global.krai_counter_integrity = 0 }
+	# I14 补（P0-2 配套）：推进时戳归零，重置后当日即可重新评估推进
+	set_variable = { global.krai_phase_adv_seq = 0 }
+	# D8：不加过滤——内战继承国/已变更 tag 的残留一并清理；
+	# 疲惫与一次性旗标在此显式移除（B4：周期链永不碰它）
+	every_country = {
+		krai_clear_country_modifiers = yes
+		remove_dynamic_modifier = { modifier = krai_dm_fatigue }
+		clr_country_flag = krai_fatigue_added
+		set_variable = { krai_comp = 1.0 }
+	}
+	# I6b 接线契约 2（报告_I6b.md 遗留 3）：强制结局层复位（幂等）。
+	# 13 类清理清单不含 krai_dm_forced_collapse（强制状态须在常规
+	# 刷新后存活），只能经此调用撤销
+	krai_cancel_forced_ending = yes
+	krai_rebuild_state_mods = yes
+	# I13 前向引用：活跃战争登记表重建（生命周期章契约）
+	krai_rebuild_active_wars = yes
+	# I14 补（P1，报告_I6c.md 遗留 1）：强制剧本标记复位。
+	# krai_cancel_forced_ending 只移除 krai_dm_forced_collapse 修正、
+	# 不写变量；scenario_forced 不清则 krai_enforce_ending 第 0 步
+	# 守卫仍视「已有强制结局」而跳过，后续强制/取消逻辑错乱
+	set_variable = { global.krai_scenario_forced = 0 }
+	set_variable = { global.krai_imbalance_current = 0 }
+	set_variable = { global.krai_advantage_bloc = 0 }
+	krai_recalc_eff_intervals = yes
+	set_global_flag = { flag = krai_phase_changed value = 1 days = 2 }
+}
+
+# ============ 07 国家级修正清理链（D1） ============
+
+krai_clear_country_modifiers = {
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_blitz } } remove_dynamic_modifier = { modifier = krai_dm_blitz } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_attrition } } remove_dynamic_modifier = { modifier = krai_dm_attrition } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_overstretch } } remove_dynamic_modifier = { modifier = krai_dm_overstretch } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_laststand } } remove_dynamic_modifier = { modifier = krai_dm_laststand } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_defend } } remove_dynamic_modifier = { modifier = krai_dm_defend } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_peoples_war } } remove_dynamic_modifier = { modifier = krai_dm_peoples_war } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_counter } } remove_dynamic_modifier = { modifier = krai_dm_counter } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_mobilize } } remove_dynamic_modifier = { modifier = krai_dm_mobilize } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_deepland } } remove_dynamic_modifier = { modifier = krai_dm_deepland } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_supremacy } } remove_dynamic_modifier = { modifier = krai_dm_supremacy } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_total_war } } remove_dynamic_modifier = { modifier = krai_dm_total_war } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_levee } } remove_dynamic_modifier = { modifier = krai_dm_levee } }
+	# D1：krai_dm_fatigue 不在此列（B4）；krai_idea_phase_2 由自身 cancel 移除
+	remove_ideas = { krai_idea_total_war krai_idea_paris_fallen }
+}
+
+# ============ 08 系数链统一计算（ch03 §3.7.5/§3.7.6 + D3） ============
+# 输入（按国，由 apply 分支在基准赋值后设置）：
+#   krai_tmp_scn  剧本系数（分支按阵营×阶段读 krai_scn_<阵营>_p<阶段>，未设→1.0）
+#   krai_tmp_mult 强度×补偿（× 终局加重 krai_phase4_mult，仅 GER/FRA/RUS 分支）
+# 每变量链 = 基准（krai_base_* 已写）× tmp_scn × tmp_mult × 参数系数，clamp ±0.30。
+# 与 ch03 §3.7.5 逐乘形式数学等价（乘法交换律），tmp 合并是为了承载 p4 条件项。
+# 跳过 5 个 max_dig_in 变量（等级数不参与系数链）；
+# 6 个非小数变量（周人力/登陆准备/登陆上限）乘系数但不 clamp；
+# krai_v_fatigue_* / krai_v_total_war_* / krai_v_levee_* 不在本链
+# （疲惫走 09 的独立计算防复乘漂移；total_war/levee 为模板，v1 无分支施加）。
+
+krai_compute_coefficients = {
+	# --- blitz（7 clamp）---
+	multiply_variable = { krai_v_blitz_bt = krai_tmp_scn }
+	multiply_variable = { krai_v_blitz_bt = krai_tmp_mult }
+	multiply_variable = { krai_v_blitz_bt = global.krai_coef_land_attack }
+	multiply_variable = { krai_v_blitz_bt = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_blitz_bt min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_blitz_speed = krai_tmp_scn }
+	multiply_variable = { krai_v_blitz_speed = krai_tmp_mult }
+	multiply_variable = { krai_v_blitz_speed = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_blitz_speed = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_blitz_speed min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_blitz_plan = krai_tmp_scn }
+	multiply_variable = { krai_v_blitz_plan = krai_tmp_mult }
+	multiply_variable = { krai_v_blitz_plan = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_blitz_plan = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_blitz_plan min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_blitz_coord = krai_tmp_scn }
+	multiply_variable = { krai_v_blitz_coord = krai_tmp_mult }
+	multiply_variable = { krai_v_blitz_coord = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_blitz_coord = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_blitz_coord min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_blitz_orgmove = krai_tmp_scn }
+	multiply_variable = { krai_v_blitz_orgmove = krai_tmp_mult }
+	multiply_variable = { krai_v_blitz_orgmove = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_blitz_orgmove = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_blitz_orgmove min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_blitz_fuel = krai_tmp_scn }
+	multiply_variable = { krai_v_blitz_fuel = krai_tmp_mult }
+	multiply_variable = { krai_v_blitz_fuel = global.krai_coef_fuel }
+	multiply_variable = { krai_v_blitz_fuel = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_blitz_fuel min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_blitz_supply = krai_tmp_scn }
+	multiply_variable = { krai_v_blitz_supply = krai_tmp_mult }
+	multiply_variable = { krai_v_blitz_supply = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_blitz_supply = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_blitz_supply min = -0.30 max = 0.30 }
+	# --- attrition（3 clamp；dig 跳过）---
+	multiply_variable = { krai_v_attrition_supply = krai_tmp_scn }
+	multiply_variable = { krai_v_attrition_supply = krai_tmp_mult }
+	multiply_variable = { krai_v_attrition_supply = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_attrition_supply = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_attrition_supply min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_attrition_wear = krai_tmp_scn }
+	multiply_variable = { krai_v_attrition_wear = krai_tmp_mult }
+	multiply_variable = { krai_v_attrition_wear = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_attrition_wear = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_attrition_wear min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_attrition_orgloss = krai_tmp_scn }
+	multiply_variable = { krai_v_attrition_orgloss = krai_tmp_mult }
+	multiply_variable = { krai_v_attrition_orgloss = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_attrition_orgloss = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_attrition_orgloss min = -0.30 max = 0.30 }
+	# --- overstretch（9 clamp）---
+	multiply_variable = { krai_v_overstretch_atk = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_atk = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_atk = global.krai_coef_land_attack }
+	multiply_variable = { krai_v_overstretch_atk = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_overstretch_atk min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_overstretch_bt = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_bt = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_bt = global.krai_coef_land_attack }
+	multiply_variable = { krai_v_overstretch_bt = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_overstretch_bt min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_overstretch_supply = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_supply = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_supply = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_overstretch_supply = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_overstretch_supply min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_overstretch_attr = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_attr = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_attr = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_overstretch_attr = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_overstretch_attr min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_overstretch_orgloss = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_orgloss = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_orgloss = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_overstretch_orgloss = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_overstretch_orgloss min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_overstretch_resist = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_resist = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_resist = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_overstretch_resist = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_overstretch_resist min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_overstretch_cg = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_cg = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_cg = global.krai_coef_industry }
+	multiply_variable = { krai_v_overstretch_cg = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_overstretch_cg min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_overstretch_consc = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_consc = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_consc = global.krai_coef_manpower }
+	multiply_variable = { krai_v_overstretch_consc = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_overstretch_consc min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_overstretch_ws = krai_tmp_scn }
+	multiply_variable = { krai_v_overstretch_ws = krai_tmp_mult }
+	multiply_variable = { krai_v_overstretch_ws = global.krai_coef_manpower }
+	multiply_variable = { krai_v_overstretch_ws = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_overstretch_ws min = -0.30 max = 0.30 }
+	# --- laststand（6 clamp + weekly 不 clamp；dig 跳过）---
+	multiply_variable = { krai_v_laststand_def = krai_tmp_scn }
+	multiply_variable = { krai_v_laststand_def = krai_tmp_mult }
+	multiply_variable = { krai_v_laststand_def = global.krai_coef_land_defence }
+	multiply_variable = { krai_v_laststand_def = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_laststand_def min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_laststand_morale = krai_tmp_scn }
+	multiply_variable = { krai_v_laststand_morale = krai_tmp_mult }
+	multiply_variable = { krai_v_laststand_morale = global.krai_coef_manpower }
+	multiply_variable = { krai_v_laststand_morale = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_laststand_morale min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_laststand_consc = krai_tmp_scn }
+	multiply_variable = { krai_v_laststand_consc = krai_tmp_mult }
+	multiply_variable = { krai_v_laststand_consc = global.krai_coef_manpower }
+	multiply_variable = { krai_v_laststand_consc = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_laststand_consc min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_laststand_civ = krai_tmp_scn }
+	multiply_variable = { krai_v_laststand_civ = krai_tmp_mult }
+	multiply_variable = { krai_v_laststand_civ = global.krai_coef_industry }
+	multiply_variable = { krai_v_laststand_civ = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_laststand_civ min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_laststand_fuel = krai_tmp_scn }
+	multiply_variable = { krai_v_laststand_fuel = krai_tmp_mult }
+	multiply_variable = { krai_v_laststand_fuel = global.krai_coef_fuel }
+	multiply_variable = { krai_v_laststand_fuel = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_laststand_fuel min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_laststand_train = krai_tmp_scn }
+	multiply_variable = { krai_v_laststand_train = krai_tmp_mult }
+	multiply_variable = { krai_v_laststand_train = global.krai_coef_manpower }
+	multiply_variable = { krai_v_laststand_train = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_laststand_train min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_laststand_weekly = krai_tmp_scn }
+	multiply_variable = { krai_v_laststand_weekly = krai_tmp_mult }
+	multiply_variable = { krai_v_laststand_weekly = global.krai_coef_manpower }
+	multiply_variable = { krai_v_laststand_weekly = krai_tmp_cfx_manpower }
+	# --- defend（4 clamp；dig 跳过）---
+	multiply_variable = { krai_v_defend_def = krai_tmp_scn }
+	multiply_variable = { krai_v_defend_def = krai_tmp_mult }
+	multiply_variable = { krai_v_defend_def = global.krai_coef_land_defence }
+	multiply_variable = { krai_v_defend_def = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_defend_def min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_defend_mobil = krai_tmp_scn }
+	multiply_variable = { krai_v_defend_mobil = krai_tmp_mult }
+	multiply_variable = { krai_v_defend_mobil = global.krai_coef_manpower }
+	multiply_variable = { krai_v_defend_mobil = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_defend_mobil min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_defend_reinforce = krai_tmp_scn }
+	multiply_variable = { krai_v_defend_reinforce = krai_tmp_mult }
+	multiply_variable = { krai_v_defend_reinforce = global.krai_coef_manpower }
+	multiply_variable = { krai_v_defend_reinforce = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_defend_reinforce min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_defend_civ = krai_tmp_scn }
+	multiply_variable = { krai_v_defend_civ = krai_tmp_mult }
+	multiply_variable = { krai_v_defend_civ = global.krai_coef_industry }
+	multiply_variable = { krai_v_defend_civ = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_defend_civ min = -0.30 max = 0.30 }
+	# --- peoples_war（3 clamp + weekly 不 clamp；dig 跳过）---
+	multiply_variable = { krai_v_peoples_war_morale = krai_tmp_scn }
+	multiply_variable = { krai_v_peoples_war_morale = krai_tmp_mult }
+	multiply_variable = { krai_v_peoples_war_morale = global.krai_coef_manpower }
+	multiply_variable = { krai_v_peoples_war_morale = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_peoples_war_morale min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_peoples_war_resist = krai_tmp_scn }
+	multiply_variable = { krai_v_peoples_war_resist = krai_tmp_mult }
+	multiply_variable = { krai_v_peoples_war_resist = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_peoples_war_resist = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_peoples_war_resist min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_peoples_war_cg = krai_tmp_scn }
+	multiply_variable = { krai_v_peoples_war_cg = krai_tmp_mult }
+	multiply_variable = { krai_v_peoples_war_cg = global.krai_coef_industry }
+	multiply_variable = { krai_v_peoples_war_cg = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_peoples_war_cg min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_peoples_war_weekly = krai_tmp_scn }
+	multiply_variable = { krai_v_peoples_war_weekly = krai_tmp_mult }
+	multiply_variable = { krai_v_peoples_war_weekly = global.krai_coef_manpower }
+	multiply_variable = { krai_v_peoples_war_weekly = krai_tmp_cfx_manpower }
+	# --- counter（7 clamp + invasion_prep/invasion_cap 不 clamp）---
+	multiply_variable = { krai_v_counter_bt = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_bt = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_bt = global.krai_coef_land_attack }
+	multiply_variable = { krai_v_counter_bt = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_counter_bt min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_counter_atk = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_atk = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_atk = global.krai_coef_land_attack }
+	multiply_variable = { krai_v_counter_atk = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_counter_atk min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_counter_plan = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_plan = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_plan = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_counter_plan = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_counter_plan min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_counter_speed = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_speed = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_speed = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_counter_speed = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_counter_speed min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_counter_supply = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_supply = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_supply = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_counter_supply = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_counter_supply min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_counter_consc = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_consc = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_consc = global.krai_coef_manpower }
+	multiply_variable = { krai_v_counter_consc = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_counter_consc min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_counter_civ = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_civ = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_civ = global.krai_coef_industry }
+	multiply_variable = { krai_v_counter_civ = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_counter_civ min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_counter_invasion_prep = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_invasion_prep = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_invasion_prep = global.krai_coef_naval_invasion }
+	multiply_variable = { krai_v_counter_invasion_prep = krai_tmp_cfx_naval }
+	multiply_variable = { krai_v_counter_invasion_cap = krai_tmp_scn }
+	multiply_variable = { krai_v_counter_invasion_cap = krai_tmp_mult }
+	multiply_variable = { krai_v_counter_invasion_cap = global.krai_coef_naval_invasion }
+	multiply_variable = { krai_v_counter_invasion_cap = krai_tmp_cfx_naval }
+	# --- mobilize（4 clamp）---
+	multiply_variable = { krai_v_mobilize_civ = krai_tmp_scn }
+	multiply_variable = { krai_v_mobilize_civ = krai_tmp_mult }
+	multiply_variable = { krai_v_mobilize_civ = global.krai_coef_industry }
+	multiply_variable = { krai_v_mobilize_civ = krai_tmp_cfx_production }
+	clamp_variable = { var = krai_v_mobilize_civ min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_mobilize_research = krai_tmp_scn }
+	multiply_variable = { krai_v_mobilize_research = krai_tmp_mult }
+	multiply_variable = { krai_v_mobilize_research = global.krai_coef_industry }
+	multiply_variable = { krai_v_mobilize_research = krai_tmp_cfx_research }
+	clamp_variable = { var = krai_v_mobilize_research min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_mobilize_train = krai_tmp_scn }
+	multiply_variable = { krai_v_mobilize_train = krai_tmp_mult }
+	multiply_variable = { krai_v_mobilize_train = global.krai_coef_manpower }
+	multiply_variable = { krai_v_mobilize_train = krai_tmp_cfx_manpower }
+	clamp_variable = { var = krai_v_mobilize_train min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_mobilize_cg = krai_tmp_scn }
+	multiply_variable = { krai_v_mobilize_cg = krai_tmp_mult }
+	multiply_variable = { krai_v_mobilize_cg = global.krai_coef_industry }
+	multiply_variable = { krai_v_mobilize_cg = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_mobilize_cg min = -0.30 max = 0.30 }
+	# --- deepland（5 clamp + weekly 不 clamp；dig 跳过）---
+	multiply_variable = { krai_v_deepland_def = krai_tmp_scn }
+	multiply_variable = { krai_v_deepland_def = krai_tmp_mult }
+	multiply_variable = { krai_v_deepland_def = global.krai_coef_land_defence }
+	multiply_variable = { krai_v_deepland_def = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_deepland_def min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_deepland_supply = krai_tmp_scn }
+	multiply_variable = { krai_v_deepland_supply = krai_tmp_mult }
+	multiply_variable = { krai_v_deepland_supply = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_deepland_supply = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_deepland_supply min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_deepland_attr = krai_tmp_scn }
+	multiply_variable = { krai_v_deepland_attr = krai_tmp_mult }
+	multiply_variable = { krai_v_deepland_attr = global.krai_coef_land_logistics }
+	multiply_variable = { krai_v_deepland_attr = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_deepland_attr min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_deepland_civ = krai_tmp_scn }
+	multiply_variable = { krai_v_deepland_civ = krai_tmp_mult }
+	multiply_variable = { krai_v_deepland_civ = global.krai_coef_industry }
+	multiply_variable = { krai_v_deepland_civ = krai_tmp_cfx_production }
+	clamp_variable = { var = krai_v_deepland_civ min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_deepland_research = krai_tmp_scn }
+	multiply_variable = { krai_v_deepland_research = krai_tmp_mult }
+	multiply_variable = { krai_v_deepland_research = global.krai_coef_industry }
+	multiply_variable = { krai_v_deepland_research = krai_tmp_cfx_research }
+	clamp_variable = { var = krai_v_deepland_research min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_deepland_weekly = krai_tmp_scn }
+	multiply_variable = { krai_v_deepland_weekly = krai_tmp_mult }
+	multiply_variable = { krai_v_deepland_weekly = global.krai_coef_manpower }
+	multiply_variable = { krai_v_deepland_weekly = krai_tmp_cfx_manpower }
+	# --- supremacy（15 clamp + nv_prep 不 clamp）---
+	multiply_variable = { krai_v_supremacy_nv_org = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_org = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_org = global.krai_coef_naval_combat }
+	multiply_variable = { krai_v_supremacy_nv_org = krai_tmp_cfx_naval }
+	clamp_variable = { var = krai_v_supremacy_nv_org min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_nv_dmg = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_dmg = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_dmg = global.krai_coef_naval_combat }
+	multiply_variable = { krai_v_supremacy_nv_dmg = krai_tmp_cfx_naval }
+	clamp_variable = { var = krai_v_supremacy_nv_dmg min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_nv_coord = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_coord = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_coord = global.krai_coef_naval_combat }
+	multiply_variable = { krai_v_supremacy_nv_coord = krai_tmp_cfx_naval }
+	clamp_variable = { var = krai_v_supremacy_nv_coord min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_nv_det = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_det = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_det = global.krai_coef_naval_detection }
+	multiply_variable = { krai_v_supremacy_nv_det = krai_tmp_cfx_naval }
+	clamp_variable = { var = krai_v_supremacy_nv_det min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_nv_screen = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_screen = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_screen = global.krai_coef_naval_combat }
+	multiply_variable = { krai_v_supremacy_nv_screen = krai_tmp_cfx_naval }
+	clamp_variable = { var = krai_v_supremacy_nv_screen min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_nv_dockyard = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_dockyard = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_dockyard = global.krai_coef_industry }
+	multiply_variable = { krai_v_supremacy_nv_dockyard = krai_tmp_cfx_production }
+	clamp_variable = { var = krai_v_supremacy_nv_dockyard min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_nv_prep = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_prep = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_prep = global.krai_coef_naval_invasion }
+	multiply_variable = { krai_v_supremacy_nv_prep = krai_tmp_cfx_naval }
+	multiply_variable = { krai_v_supremacy_nv_plan = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_plan = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_plan = global.krai_coef_land_mobility }
+	multiply_variable = { krai_v_supremacy_nv_plan = krai_tmp_cfx_land }
+	clamp_variable = { var = krai_v_supremacy_nv_plan min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_nv_civ = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_civ = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_civ = global.krai_coef_industry }
+	multiply_variable = { krai_v_supremacy_nv_civ = krai_tmp_cfx_production }
+	clamp_variable = { var = krai_v_supremacy_nv_civ min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_nv_invasion_penalty = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_nv_invasion_penalty = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_nv_invasion_penalty = global.krai_coef_naval_invasion }
+	multiply_variable = { krai_v_supremacy_nv_invasion_penalty = krai_tmp_cfx_naval }
+	clamp_variable = { var = krai_v_supremacy_nv_invasion_penalty min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_air_atk = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_air_atk = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_air_atk = global.krai_coef_air_combat }
+	multiply_variable = { krai_v_supremacy_air_atk = krai_tmp_cfx_air }
+	clamp_variable = { var = krai_v_supremacy_air_atk min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_air_agi = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_air_agi = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_air_agi = global.krai_coef_air_combat }
+	multiply_variable = { krai_v_supremacy_air_agi = krai_tmp_cfx_air }
+	clamp_variable = { var = krai_v_supremacy_air_agi min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_air_mission = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_air_mission = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_air_mission = global.krai_coef_air_efficiency }
+	multiply_variable = { krai_v_supremacy_air_mission = krai_tmp_cfx_air }
+	clamp_variable = { var = krai_v_supremacy_air_mission min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_air_sup = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_air_sup = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_air_sup = global.krai_coef_air_efficiency }
+	multiply_variable = { krai_v_supremacy_air_sup = krai_tmp_cfx_air }
+	clamp_variable = { var = krai_v_supremacy_air_sup min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_air_fuel = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_air_fuel = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_air_fuel = global.krai_coef_fuel }
+	multiply_variable = { krai_v_supremacy_air_fuel = krai_tmp_cfx_cost }
+	clamp_variable = { var = krai_v_supremacy_air_fuel min = -0.30 max = 0.30 }
+	multiply_variable = { krai_v_supremacy_air_acc = krai_tmp_scn }
+	multiply_variable = { krai_v_supremacy_air_acc = krai_tmp_mult }
+	multiply_variable = { krai_v_supremacy_air_acc = global.krai_coef_air_efficiency }
+	multiply_variable = { krai_v_supremacy_air_acc = krai_tmp_cfx_air }
+	clamp_variable = { var = krai_v_supremacy_air_acc min = -0.30 max = 0.30 }
+}
+
+# ============ 09 战后疲惫施加（ch15 B4：仅首次带 days） ============
+
+krai_add_fatigue = {
+	if = {
+		limit = {
+			NOT = { has_dynamic_modifier = { modifier = krai_dm_fatigue } }
+			NOT = { has_country_flag = krai_fatigue_added }
+		}
+		krai_base_fatigue = yes
+		# 剧本系数：phase 5 无剧本行 → 固定 1.0；无终局加重
+		set_variable = { krai_tmp_scn = 1.0 }
+		set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+		# 疲惫独立计算（不进 08：周期刷新重复乘会导致漂移）
+		multiply_variable = { krai_v_fatigue_ws = krai_tmp_scn }
+		multiply_variable = { krai_v_fatigue_ws = krai_tmp_mult }
+		multiply_variable = { krai_v_fatigue_ws = global.krai_coef_manpower }
+		clamp_variable = { var = krai_v_fatigue_ws min = -0.30 max = 0.30 }
+		multiply_variable = { krai_v_fatigue_consc = krai_tmp_scn }
+		multiply_variable = { krai_v_fatigue_consc = krai_tmp_mult }
+		multiply_variable = { krai_v_fatigue_consc = global.krai_coef_manpower }
+		clamp_variable = { var = krai_v_fatigue_consc min = -0.30 max = 0.30 }
+		# 3 年疲惫期（ch07 §2.1）；到期自然消失，krai_fatigue_added
+		# 永久旗标阻止周期链再施加（B4）；只有 krai_manual_reset 清理两者
+		add_dynamic_modifier = { modifier = krai_dm_fatigue days = 1095 }
+		set_country_flag = krai_fatigue_added
+	}
+}
+
+# ============ 10 东欧缓冲防御施加（ch08 §7.2，Q10：只许 defend） ============
+
+krai_add_buffer_defend = {
+	# phase 1-2：防线加固（堑壕 +1 级）
+	if = {
+		limit = {
+			has_war = yes
+			check_variable = { global.krai_phase > 0 }
+			check_variable = { global.krai_phase < 3 }
+		}
+		krai_base_east_buffer_defend_early = yes
+		set_variable = { krai_tmp_scn = 1.0 }
+		if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_scn_ger_p1 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p1 } }
+		if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_scn_ger_p2 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p2 } }
+		set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+		krai_compute_coefficients = yes
+		add_dynamic_modifier = { modifier = krai_dm_defend }
+	}
+	# phase 3-4：国土防卫（核心防御 +0.15；无终局加重——ch08 §10 缓冲行「延续」）
+	else_if = {
+		limit = {
+			has_war = yes
+			check_variable = { global.krai_phase > 2 }
+			check_variable = { global.krai_phase < 5 }
+		}
+		krai_base_east_buffer_defend_late = yes
+		set_variable = { krai_tmp_scn = 1.0 }
+		if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_ger_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p3 } }
+		if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_ger_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p4 } }
+		set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+		krai_compute_coefficients = yes
+		add_dynamic_modifier = { modifier = krai_dm_defend }
+	}
+}
+
+# ============ 11 国家级修正分支施加（ch08 各表 + D3） ============
+# 调用方（12/13）已过滤 is_ai + krai_is_relevant_country（Q4）。
+# 判定链顺序 = east_buffer → ger → int → ent → rus（I2 契约，先命中先归属）。
+# 每分支：基准赋值 → tmp 系数 → compute → add（D3：compute 内嵌于分支）。
+
+krai_apply_country_modifiers = {
+	# --- 防御性归一（跳过初始化/外部写坏时不至于乘 0 或发散）---
+	if = { limit = { NOT = { check_variable = { krai_comp > 0 } } } set_variable = { krai_comp = 1.0 } }
+	if = { limit = { NOT = { check_variable = { global.krai_intensity_mult > 0 } } } set_variable = { global.krai_intensity_mult = 1.0 } }
+	# --- R6-W2D 补：每国 cfx 因子合成（krai_cfx.txt 02；必须在全部
+	#     krai_compute_coefficients 调用之前；产出 krai_tmp_cfx_<cat> 供
+	#     08 内 69 处插入乘法消费；named 域 + slot 域合并，详见该文件头）---
+	krai_cfx_compute_factors = yes
+	# --- 疲惫（全阵营；ch08 §10「疲惫：同 GER」）---
+	if = {
+		limit = {
+			OR = {
+				check_variable = { global.krai_phase = 5 }
+				AND = {
+					check_variable = { global.krai_phase > 2 }
+					NOT = { has_war = yes }
+				}
+			}
+		}
+		krai_add_fatigue = yes
+	}
+	# --- idea 自愈（I5 契约：战时总体战标记 + phase 2 标记）---
+	if = {
+		limit = {
+			has_war = yes
+			check_variable = { global.krai_phase > 0 }
+			NOT = { has_idea = krai_idea_total_war }
+		}
+		add_ideas = krai_idea_total_war
+	}
+	if = {
+		limit = {
+			check_variable = { global.krai_phase = 2 }
+			NOT = { has_idea = krai_idea_phase_2 }
+		}
+		add_ideas = krai_idea_phase_2
+	}
+	# --- 分支 1：东欧缓冲（优先于阵营，Q10）---
+	if = {
+		limit = { krai_is_east_buffer = yes }
+		krai_add_buffer_defend = yes
+	}
+	# --- 分支 2：帝国公约 GER（ch08 §1.2/§10）---
+	else_if = {
+		limit = { krai_is_ger_bloc = yes }
+		# phase 1 闪击
+		if = {
+			limit = {
+				has_war = yes
+				check_variable = { global.krai_phase = 1 }
+			}
+			krai_base_GER_blitz = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_scn_ger_p1 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p1 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_blitz }
+		}
+		# phase 2 消耗
+		else_if = {
+			limit = {
+				has_war = yes
+				check_variable = { global.krai_phase = 2 }
+			}
+			krai_base_GER_attrition = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_scn_ger_p2 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p2 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_attrition }
+		}
+		# phase 3-4 逆风：背水一战（sp > 0.30，自拟阈值移交 I18）
+		else_if = {
+			limit = {
+				has_war = yes
+				check_variable = { global.krai_phase > 2 }
+				check_variable = { global.krai_phase < 5 }
+				check_variable = { surrender_progress > 0.30 }
+			}
+			krai_base_GER_laststand = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_ger_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p3 } }
+			if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_ger_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p4 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			# 终局基准加重（ch08 §10 GER 行；仅 GER/FRA/RUS 有此项）
+			if = { limit = { check_variable = { global.krai_phase = 4 } } multiply_variable = { krai_tmp_mult = global.krai_phase4_mult } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_laststand }
+		}
+		# phase 3-4 顺风：过度扩张
+		else_if = {
+			limit = {
+				has_war = yes
+				check_variable = { global.krai_phase > 2 }
+				check_variable = { global.krai_phase < 5 }
+			}
+			krai_base_GER_overstretch = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_ger_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p3 } }
+			if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_ger_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ger_p4 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			if = { limit = { check_variable = { global.krai_phase = 4 } } multiply_variable = { krai_tmp_mult = global.krai_phase4_mult } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_overstretch }
+		}
+	}
+	# --- 分支 3：第三国际（ch08 §2.2 FRA / §3.2-3.4 ENG）---
+	else_if = {
+		limit = { krai_is_int_bloc = yes }
+		# ENG 专属子链
+		if = {
+			limit = { original_tag = ENG }
+			# phase 1 制海+制空
+			if = {
+				limit = { check_variable = { global.krai_phase = 1 } }
+				krai_base_ENG_supremacy_p1 = yes
+				set_variable = { krai_tmp_scn = 1.0 }
+				if = { limit = { check_variable = { global.krai_scn_int_p1 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p1 } }
+				set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+				krai_compute_coefficients = yes
+				add_dynamic_modifier = { modifier = krai_dm_supremacy }
+			}
+			# phase 2 制海加重
+			else_if = {
+				limit = { check_variable = { global.krai_phase = 2 } }
+				krai_base_ENG_supremacy_p2 = yes
+				set_variable = { krai_tmp_scn = 1.0 }
+				if = { limit = { check_variable = { global.krai_scn_int_p2 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p2 } }
+				set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+				krai_compute_coefficients = yes
+				add_dynamic_modifier = { modifier = krai_dm_supremacy }
+			}
+			# phase 3-4 逆风：本土防卫（sp > 0.30 或本土欧陆已丢；
+			# ch08 §3.4 + 设计扩展：sp 条件，文档化移交 I18）
+			else_if = {
+				limit = {
+					has_war = yes
+					check_variable = { global.krai_phase > 2 }
+					check_variable = { global.krai_phase < 5 }
+					OR = {
+						check_variable = { surrender_progress > 0.30 }
+						any_owned_state = {
+							is_controlled_by = GER
+							is_on_continent = europe
+						}
+					}
+				}
+				krai_base_ENG_defend = yes
+				set_variable = { krai_tmp_scn = 1.0 }
+				if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_int_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p3 } }
+				if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_int_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p4 } }
+				set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+				# ENG 无终局加重（ch08 §10 ENG 行「延续」）
+				krai_compute_coefficients = yes
+				add_dynamic_modifier = { modifier = krai_dm_defend }
+			}
+			# phase 3-4 顺风：反攻·远征
+			else_if = {
+				limit = {
+					has_war = yes
+					check_variable = { global.krai_phase > 2 }
+					check_variable = { global.krai_phase < 5 }
+				}
+				krai_base_ENG_counter = yes
+				set_variable = { krai_tmp_scn = 1.0 }
+				if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_int_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p3 } }
+				if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_int_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p4 } }
+				set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+				krai_compute_coefficients = yes
+				add_dynamic_modifier = { modifier = krai_dm_counter }
+			}
+		}
+		# FRA 及其余国际成员子链
+		else = {
+			# phase 1 防御
+			if = {
+				limit = {
+					has_war = yes
+					check_variable = { global.krai_phase = 1 }
+				}
+				krai_base_FRA_defend = yes
+				set_variable = { krai_tmp_scn = 1.0 }
+				if = { limit = { check_variable = { global.krai_scn_int_p1 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p1 } }
+				set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+				krai_compute_coefficients = yes
+				add_dynamic_modifier = { modifier = krai_dm_defend }
+			}
+			# phase 2 人民战争（+ FRA 专属巴黎陷落叠加：laststand + idea，
+			# 两基准一次 compute 后分别 add）
+			else_if = {
+				limit = {
+					has_war = yes
+					check_variable = { global.krai_phase = 2 }
+				}
+				krai_base_FRA_peoples_war = yes
+				if = {
+					limit = {
+						original_tag = FRA
+						16 = { is_controlled_by = GER }
+					}
+					krai_base_FRA_laststand = yes
+					add_ideas = krai_idea_paris_fallen
+				}
+				set_variable = { krai_tmp_scn = 1.0 }
+				if = { limit = { check_variable = { global.krai_scn_int_p2 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p2 } }
+				set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+				krai_compute_coefficients = yes
+				add_dynamic_modifier = { modifier = krai_dm_peoples_war }
+				if = {
+					limit = {
+						original_tag = FRA
+						16 = { is_controlled_by = GER }
+					}
+					add_dynamic_modifier = { modifier = krai_dm_laststand }
+				}
+			}
+			# phase 3-4 逆风：背水一战（sp > 0.30 或巴黎已陷落）
+			else_if = {
+				limit = {
+					has_war = yes
+					check_variable = { global.krai_phase > 2 }
+					check_variable = { global.krai_phase < 5 }
+					OR = {
+						check_variable = { surrender_progress > 0.30 }
+						AND = {
+							original_tag = FRA
+							16 = { is_controlled_by = GER }
+						}
+					}
+				}
+				krai_base_FRA_laststand = yes
+				set_variable = { krai_tmp_scn = 1.0 }
+				if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_int_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p3 } }
+				if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_int_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p4 } }
+				set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+				if = { limit = { check_variable = { global.krai_phase = 4 } } multiply_variable = { krai_tmp_mult = global.krai_phase4_mult } }
+				krai_compute_coefficients = yes
+				add_dynamic_modifier = { modifier = krai_dm_laststand }
+			}
+			# phase 3-4 顺风：反攻
+			else_if = {
+				limit = {
+					has_war = yes
+					check_variable = { global.krai_phase > 2 }
+					check_variable = { global.krai_phase < 5 }
+				}
+				krai_base_FRA_counter = yes
+				set_variable = { krai_tmp_scn = 1.0 }
+				if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_int_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p3 } }
+				if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_int_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_int_p4 } }
+				set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+				if = { limit = { check_variable = { global.krai_phase = 4 } } multiply_variable = { krai_tmp_mult = global.krai_phase4_mult } }
+				krai_compute_coefficients = yes
+				add_dynamic_modifier = { modifier = krai_dm_counter }
+			}
+		}
+	}
+	# --- 分支 4：协约国（ch08 §5.2；共享表逐国施加）---
+	else_if = {
+		limit = { krai_is_ent_bloc = yes }
+		# phase 0-2 制海·观望
+		if = {
+			limit = { check_variable = { global.krai_phase < 3 } }
+			krai_base_entente_supremacy = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_scn_ent_p1 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ent_p1 } }
+			if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_scn_ent_p2 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ent_p2 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_supremacy }
+		}
+		# phase 3-4 反攻·收复（协约国无终局加重，ch08 §10）
+		else_if = {
+			limit = {
+				has_war = yes
+				check_variable = { global.krai_phase > 2 }
+				check_variable = { global.krai_phase < 5 }
+			}
+			krai_base_entente_counter = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_ent_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ent_p3 } }
+			if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_ent_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_ent_p4 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_counter }
+		}
+	}
+	# --- 分支 5：俄罗斯（ch08 §4.2/§4.4）---
+	else_if = {
+		limit = { krai_is_rus_bloc = yes }
+		# phase 3-4 逆风：纵深
+		if = {
+			limit = {
+				has_war = yes
+				check_variable = { global.krai_phase > 2 }
+				check_variable = { global.krai_phase < 5 }
+				check_variable = { surrender_progress > 0.30 }
+			}
+			krai_base_RUS_deepland = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_rus_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_rus_p3 } }
+			if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_rus_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_rus_p4 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			if = { limit = { check_variable = { global.krai_phase = 4 } } multiply_variable = { krai_tmp_mult = global.krai_phase4_mult } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_deepland }
+		}
+		# phase 3-4 顺风：反攻·西进
+		else_if = {
+			limit = {
+				has_war = yes
+				check_variable = { global.krai_phase > 2 }
+				check_variable = { global.krai_phase < 5 }
+			}
+			krai_base_RUS_counter = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_phase = 3 } check_variable = { global.krai_scn_rus_p3 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_rus_p3 } }
+			if = { limit = { check_variable = { global.krai_phase = 4 } check_variable = { global.krai_scn_rus_p4 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_rus_p4 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			if = { limit = { check_variable = { global.krai_phase = 4 } } multiply_variable = { krai_tmp_mult = global.krai_phase4_mult } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_counter }
+		}
+		# phase 2 参战：动员·参战
+		else_if = {
+			limit = {
+				has_war = yes
+				check_variable = { global.krai_phase = 2 }
+			}
+			krai_base_RUS_mobilize_atwar = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_scn_rus_p2 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_rus_p2 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_mobilize }
+		}
+		# phase 0-2 观望：动员·观望（含提前参战场合，见报告开放问题）
+		else_if = {
+			limit = { check_variable = { global.krai_phase < 3 } }
+			krai_base_RUS_mobilize_neutral = yes
+			set_variable = { krai_tmp_scn = 1.0 }
+			if = { limit = { check_variable = { global.krai_phase = 1 } check_variable = { global.krai_scn_rus_p1 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_rus_p1 } }
+			if = { limit = { check_variable = { global.krai_phase = 2 } check_variable = { global.krai_scn_rus_p2 > 0 } } set_variable = { krai_tmp_scn = global.krai_scn_rus_p2 } }
+			set_variable = { krai_tmp_mult = { value = global.krai_intensity_mult multiply = krai_comp } }
+			krai_compute_coefficients = yes
+			add_dynamic_modifier = { modifier = krai_dm_mobilize }
+		}
+	}
+}
+
+# ============ 12 国家级周期刷新（clear → apply，逐国成对） ============
+
+krai_refresh_buffs = {
+	every_country = {
+		limit = {
+			is_ai = yes
+			krai_is_relevant_country = yes
+		}
+		krai_clear_country_modifiers = yes
+		krai_apply_country_modifiers = yes
+	}
+}
+
+# ============ 13 全量刷新（阶段切换闸门调用；ch05 §2.3 第 1 步） ============
+
+krai_refresh_all = {
+	krai_refresh_buffs = yes
+	krai_rebuild_state_mods = yes
+	krai_run_auto_compensation = yes
+}
+
+# ============ 14 州级修正施加（STATE scope 单州；D7） ============
+# 12 个 krai_state_* 全清 → phase 1-4 内按州 id 赋值（= I4 默认值）并施加；
+# 占领叠加：关键州不受本国控制时额外施加 krai_state_occupied（对占领者不友好）。
+
+krai_apply_state_modifiers = {
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_paris_fortress } } remove_dynamic_modifier = { modifier = krai_state_paris_fortress } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_picardy_gateway } } remove_dynamic_modifier = { modifier = krai_state_picardy_gateway } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_flanders_mud } } remove_dynamic_modifier = { modifier = krai_state_flanders_mud } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_alsace_grind } } remove_dynamic_modifier = { modifier = krai_state_alsace_grind } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_ruhr_industry } } remove_dynamic_modifier = { modifier = krai_state_ruhr_industry } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_berlin_laststand } } remove_dynamic_modifier = { modifier = krai_state_berlin_laststand } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_london_laststand } } remove_dynamic_modifier = { modifier = krai_state_london_laststand } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_warsaw } } remove_dynamic_modifier = { modifier = krai_state_warsaw } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_silesia_industry } } remove_dynamic_modifier = { modifier = krai_state_silesia_industry } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_moscow_fortress } } remove_dynamic_modifier = { modifier = krai_state_moscow_fortress } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_petrograd } } remove_dynamic_modifier = { modifier = krai_state_petrograd } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_state_occupied } } remove_dynamic_modifier = { modifier = krai_state_occupied } }
+	if = {
+		limit = {
+			check_variable = { global.krai_phase > 0 }
+			check_variable = { global.krai_phase < 5 }
+		}
+		# 州 16 巴黎要塞
+		if = {
+			limit = { state = 16 }
+			set_variable = { krai_v_paris_speed = -0.30 }
+			set_variable = { krai_v_paris_attr = 0.10 }
+			add_dynamic_modifier = { modifier = krai_state_paris_fortress }
+		}
+		# 州 24 巴黎门户
+		else_if = {
+			limit = { state = 24 }
+			set_variable = { krai_v_picardy_bt = 0.10 }
+			add_dynamic_modifier = { modifier = krai_state_picardy_gateway }
+		}
+		# 州 6 佛兰德泥泞
+		else_if = {
+			limit = { state = 6 }
+			set_variable = { krai_v_flanders_speed = -0.20 }
+			set_variable = { krai_v_flanders_attr = 0.10 }
+			add_dynamic_modifier = { modifier = krai_state_flanders_mud }
+		}
+		# 州 28 阿尔萨斯绞肉机
+		else_if = {
+			limit = { state = 28 }
+			set_variable = { krai_v_alsace_attr = 0.15 }
+			set_variable = { krai_v_alsace_supply = -0.30 }
+			add_dynamic_modifier = { modifier = krai_state_alsace_grind }
+		}
+		# 州 51/781 鲁尔工业
+		else_if = {
+			limit = {
+				OR = {
+					state = 51
+					state = 781
+				}
+			}
+			set_variable = { krai_v_ruhr_civ = 1 }
+			set_variable = { krai_v_ruhr_build = 0.15 }
+			add_dynamic_modifier = { modifier = krai_state_ruhr_industry }
+		}
+		# 州 64 柏林最后防线
+		else_if = {
+			limit = { state = 64 }
+			set_variable = { krai_v_berlin_attr = 0.20 }
+			add_dynamic_modifier = { modifier = krai_state_berlin_laststand }
+		}
+		# 州 126 伦敦围城
+		else_if = {
+			limit = { state = 126 }
+			set_variable = { krai_v_london_org = 0.15 }
+			set_variable = { krai_v_london_attr = 0.15 }
+			add_dynamic_modifier = { modifier = krai_state_london_laststand }
+		}
+		# 州 10 华沙
+		else_if = {
+			limit = { state = 10 }
+			set_variable = { krai_v_warsaw_supply = -0.20 }
+			add_dynamic_modifier = { modifier = krai_state_warsaw }
+		}
+		# 州 67 西里西亚工业区
+		else_if = {
+			limit = { state = 67 }
+			set_variable = { krai_v_silesia_civ = 1 }
+			set_variable = { krai_v_silesia_res = 0.10 }
+			add_dynamic_modifier = { modifier = krai_state_silesia_industry }
+		}
+		# 州 219 莫斯科城外
+		else_if = {
+			limit = { state = 219 }
+			set_variable = { krai_v_moscow_org = 0.15 }
+			set_variable = { krai_v_moscow_manpower = 0.30 }
+			set_variable = { krai_v_moscow_attr = 0.20 }
+			add_dynamic_modifier = { modifier = krai_state_moscow_fortress }
+		}
+		# 州 195 彼得格勒
+		else_if = {
+			limit = { state = 195 }
+			set_variable = { krai_v_petrograd_org = 0.10 }
+			set_variable = { krai_v_petrograd_manpower = 0.20 }
+			set_variable = { krai_v_petrograd_attr = 0.15 }
+			add_dynamic_modifier = { modifier = krai_state_petrograd }
+		}
+		# 占领叠加（ch04 §6 / ch10 F12；数值 = I4 默认值）
+		if = {
+			limit = { NOT = { is_controlled_by = OWNER } }
+			set_variable = { krai_v_occupied_attr = 0.05 }
+			set_variable = { krai_v_occupied_restarget = 0.10 }
+			set_variable = { krai_v_occupied_resgrowth = 0.02 }
+			add_dynamic_modifier = { modifier = krai_state_occupied }
+		}
+	}
+}
+
+# ============ 15 州级修正全量重建（D7；周期 90 天 + 阶段切换） ============
+
+krai_rebuild_state_mods = {
+	every_state = {
+		limit = {
+			OR = {
+				state = 6
+				state = 10
+				state = 16
+				state = 24
+				state = 28
+				state = 51
+				state = 64
+				state = 67
+				state = 126
+				state = 195
+				state = 219
+				state = 781
+			}
+		}
+		krai_apply_state_modifiers = yes
+	}
+}
+
+# ============ 16 占领变更钩子体（on_state_control_changed 接线） ============
+# ch09 §2.3：ROOT = 新控制者，FROM = 原控制者，FROM.FROM = 州。
+# 只在 12 关键州命中时做单州重建（其余州直接跳过，省性能）。
+
+krai_on_state_changed = {
+	FROM.FROM = {
+		if = {
+			limit = {
+				OR = {
+					state = 6
+					state = 10
+					state = 16
+					state = 24
+					state = 28
+					state = 51
+					state = 64
+					state = 67
+					state = 126
+					state = 195
+					state = 219
+					state = 781
+				}
+			}
+			krai_apply_state_modifiers = yes
+		}
+	}
+}
+
+# ============ 17 四阵营自动补偿（ch03 §6 + ch11 §6 分层并存） ============
+# 步骤：①聚合（全部参战国，不过滤 AI/管辖——测的是整个阵营，玩家领土计入）
+# ②阵营得分 = 控制州/拥有州（无领土 → -1 不活跃）③最弱阵营成员 +0.05，
+# 其余成员向 1.0 回归 10%，clamp 0.5-2.0 ④终局衰减（phase > 3 且非自由模式：
+# 剧本败方 comp 偏差减半）⑤失衡度缓存 + 领先阵营代表国写入 krai_advantage_bloc。
+# 阵营编号：ger = 1 / int = 2 / ent = 3 / rus = 4（全文件唯一约定）。
+
+krai_run_auto_compensation = {
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_autobalance_locked > 0 } }
+			check_variable = { global.krai_phase > 0 }
+		}
+		# ---- ① 聚合清零 ----
+		set_variable = { global.krai_agg_ger_owned = 0 }
+		set_variable = { global.krai_agg_ger_controlled = 0 }
+		set_variable = { global.krai_agg_ger_industry = 0 }
+		set_variable = { global.krai_agg_int_owned = 0 }
+		set_variable = { global.krai_agg_int_controlled = 0 }
+		set_variable = { global.krai_agg_int_industry = 0 }
+		set_variable = { global.krai_agg_ent_owned = 0 }
+		set_variable = { global.krai_agg_ent_controlled = 0 }
+		set_variable = { global.krai_agg_ent_industry = 0 }
+		set_variable = { global.krai_agg_rus_owned = 0 }
+		set_variable = { global.krai_agg_rus_controlled = 0 }
+		set_variable = { global.krai_agg_rus_industry = 0 }
+		# ---- ① 聚合累加（bare 动态变量右值，文档实查在列）----
+		every_country = {
+			limit = { has_war = yes }
+			if = {
+				limit = { krai_is_ger_bloc = yes }
+				add_to_variable = { global.krai_agg_ger_owned = num_owned_states }
+				add_to_variable = { global.krai_agg_ger_controlled = num_controlled_states }
+				add_to_variable = { global.krai_agg_ger_industry = num_of_civilian_factories }
+			}
+			else_if = {
+				limit = { krai_is_int_bloc = yes }
+				add_to_variable = { global.krai_agg_int_owned = num_owned_states }
+				add_to_variable = { global.krai_agg_int_controlled = num_controlled_states }
+				add_to_variable = { global.krai_agg_int_industry = num_of_civilian_factories }
+			}
+			else_if = {
+				limit = { krai_is_ent_bloc = yes }
+				add_to_variable = { global.krai_agg_ent_owned = num_owned_states }
+				add_to_variable = { global.krai_agg_ent_controlled = num_controlled_states }
+				add_to_variable = { global.krai_agg_ent_industry = num_of_civilian_factories }
+			}
+			else_if = {
+				limit = { krai_is_rus_bloc = yes }
+				add_to_variable = { global.krai_agg_rus_owned = num_owned_states }
+				add_to_variable = { global.krai_agg_rus_controlled = num_controlled_states }
+				add_to_variable = { global.krai_agg_rus_industry = num_of_civilian_factories }
+			}
+		}
+		# ---- ② 阵营得分（-1 = 不活跃标记）----
+		set_variable = { global.krai_score_ger = -1 }
+		if = { limit = { check_variable = { global.krai_agg_ger_owned > 0 } } set_variable = { global.krai_score_ger = { value = global.krai_agg_ger_controlled divide = global.krai_agg_ger_owned } } }
+		set_variable = { global.krai_score_int = -1 }
+		if = { limit = { check_variable = { global.krai_agg_int_owned > 0 } } set_variable = { global.krai_score_int = { value = global.krai_agg_int_controlled divide = global.krai_agg_int_owned } } }
+		set_variable = { global.krai_score_ent = -1 }
+		if = { limit = { check_variable = { global.krai_agg_ent_owned > 0 } } set_variable = { global.krai_score_ent = { value = global.krai_agg_ent_controlled divide = global.krai_agg_ent_owned } } }
+		set_variable = { global.krai_score_rus = -1 }
+		if = { limit = { check_variable = { global.krai_agg_rus_owned > 0 } } set_variable = { global.krai_score_rus = { value = global.krai_agg_rus_controlled divide = global.krai_agg_rus_owned } } }
+		# ---- ② 线性扫描：最强/最弱（ger=1 扫描序优先：并列取 ger）----
+		set_variable = { global.krai_tmp_best = -1 }
+		set_variable = { global.krai_tmp_worst = 2 }
+		set_variable = { global.krai_strongest_bloc = 0 }
+		set_variable = { global.krai_weakest_bloc = 0 }
+		if = {
+			limit = { check_variable = { global.krai_score_ger > -0.5 } }
+			set_variable = { global.krai_strongest_bloc = 1 }
+			set_variable = { global.krai_weakest_bloc = 1 }
+			set_variable = { global.krai_tmp_best = global.krai_score_ger }
+			set_variable = { global.krai_tmp_worst = global.krai_score_ger }
+		}
+		if = {
+			limit = { check_variable = { global.krai_score_int > -0.5 } }
+			if = { limit = { check_variable = { global.krai_score_int > global.krai_tmp_best } } set_variable = { global.krai_strongest_bloc = 2 } set_variable = { global.krai_tmp_best = global.krai_score_int } }
+			if = { limit = { check_variable = { global.krai_score_int < global.krai_tmp_worst } } set_variable = { global.krai_weakest_bloc = 2 } set_variable = { global.krai_tmp_worst = global.krai_score_int } }
+		}
+		if = {
+			limit = { check_variable = { global.krai_score_ent > -0.5 } }
+			if = { limit = { check_variable = { global.krai_score_ent > global.krai_tmp_best } } set_variable = { global.krai_strongest_bloc = 3 } set_variable = { global.krai_tmp_best = global.krai_score_ent } }
+			if = { limit = { check_variable = { global.krai_score_ent < global.krai_tmp_worst } } set_variable = { global.krai_weakest_bloc = 3 } set_variable = { global.krai_tmp_worst = global.krai_score_ent } }
+		}
+		if = {
+			limit = { check_variable = { global.krai_score_rus > -0.5 } }
+			if = { limit = { check_variable = { global.krai_score_rus > global.krai_tmp_best } } set_variable = { global.krai_strongest_bloc = 4 } set_variable = { global.krai_tmp_best = global.krai_score_rus } }
+			if = { limit = { check_variable = { global.krai_score_rus < global.krai_tmp_worst } } set_variable = { global.krai_weakest_bloc = 4 } set_variable = { global.krai_tmp_worst = global.krai_score_rus } }
+		}
+		# ---- ③ 补偿调整（只动管辖 AI 国；缓冲带/无阵营国不参与）----
+		every_country = {
+			limit = {
+				is_ai = yes
+				krai_is_relevant_country = yes
+			}
+			if = { limit = { NOT = { check_variable = { krai_comp > 0 } } } set_variable = { krai_comp = 1.0 } }
+			if = {
+				limit = { krai_is_ger_bloc = yes }
+				if = { limit = { check_variable = { global.krai_weakest_bloc = 1 } } add_to_variable = { krai_comp = 0.05 } }
+				else = { set_variable = { krai_comp = { value = krai_comp multiply = 0.90 add = 0.10 } } }
+				clamp_variable = { var = krai_comp min = 0.5 max = 2.0 }
+			}
+			else_if = {
+				limit = { krai_is_int_bloc = yes }
+				if = { limit = { check_variable = { global.krai_weakest_bloc = 2 } } add_to_variable = { krai_comp = 0.05 } }
+				else = { set_variable = { krai_comp = { value = krai_comp multiply = 0.90 add = 0.10 } } }
+				clamp_variable = { var = krai_comp min = 0.5 max = 2.0 }
+			}
+			else_if = {
+				limit = { krai_is_ent_bloc = yes }
+				if = { limit = { check_variable = { global.krai_weakest_bloc = 3 } } add_to_variable = { krai_comp = 0.05 } }
+				else = { set_variable = { krai_comp = { value = krai_comp multiply = 0.90 add = 0.10 } } }
+				clamp_variable = { var = krai_comp min = 0.5 max = 2.0 }
+			}
+			else_if = {
+				limit = { krai_is_rus_bloc = yes }
+				if = { limit = { check_variable = { global.krai_weakest_bloc = 4 } } add_to_variable = { krai_comp = 0.05 } }
+				else = { set_variable = { krai_comp = { value = krai_comp multiply = 0.90 add = 0.10 } } }
+				clamp_variable = { var = krai_comp min = 0.5 max = 2.0 }
+			}
+		}
+		# ---- ④ 终局衰减：剧本败方 comp 偏差减半（comp/2 + 0.5）----
+		if = {
+			limit = {
+				check_variable = { global.krai_scenario > 0 }
+				check_variable = { global.krai_phase > 3 }
+			}
+			every_country = {
+				limit = {
+					is_ai = yes
+					krai_is_relevant_country = yes
+				}
+				# 剧本 A（1 黄昏）/ C（3 赤潮）：败方 = 帝国公约
+				if = {
+					limit = {
+						OR = {
+							check_variable = { global.krai_scenario = 1 }
+							check_variable = { global.krai_scenario = 3 }
+						}
+						krai_is_ger_bloc = yes
+					}
+					set_variable = { krai_comp = { value = krai_comp divide = 2 add = 0.5 } }
+					clamp_variable = { var = krai_comp min = 0.5 max = 2.0 }
+				}
+				# 剧本 B（2 永续）：败方 = 第三国际
+				if = {
+					limit = {
+						check_variable = { global.krai_scenario = 2 }
+						krai_is_int_bloc = yes
+					}
+					set_variable = { krai_comp = { value = krai_comp divide = 2 add = 0.5 } }
+					clamp_variable = { var = krai_comp min = 0.5 max = 2.0 }
+				}
+			}
+		}
+		# ---- ⑤ 失衡度缓存 + 领先阵营代表国 ----
+		set_variable = { global.krai_imbalance_current = 0 }
+		if = {
+			limit = {
+				check_variable = { global.krai_strongest_bloc > 0 }
+				NOT = { check_variable = { global.krai_strongest_bloc = global.krai_weakest_bloc } }
+			}
+			set_variable = { global.krai_imbalance_current = { value = global.krai_tmp_best subtract = global.krai_tmp_worst } }
+		}
+		if = {
+			limit = { check_variable = { global.krai_strongest_bloc = 1 } }
+			random_country = {
+				limit = { original_tag = GER }
+				set_variable = { global.krai_advantage_bloc = THIS }
+			}
+		}
+		# R5 补（R4-P1-3）：阵营 2/3 加 else 回退（仿阵营 4 写法）——
+		# 代表 tag 全被吞而阵营仍最强时，原代码查无目标「不写不清零」，
+		# advantage_bloc 保持旧值指向非当前最强方，削弱闸门触发时错打
+		# 阵营（帮强打弱，与 ch06「削弱对象=优势方」相悖）；回退取该阵营
+		# 任一成员（strongest_bloc 判定成立 ⇒ 该阵营必有存活参战成员）。
+		if = {
+			limit = { check_variable = { global.krai_strongest_bloc = 2 } }
+			if = {
+				limit = {
+					OR = {
+						country_exists = FRA
+						country_exists = ENG
+					}
+				}
+				random_country = {
+					limit = {
+						OR = {
+							original_tag = FRA
+							original_tag = ENG
+						}
+					}
+					set_variable = { global.krai_advantage_bloc = THIS }
+				}
+			}
+			else = {
+				random_country = {
+					limit = { krai_is_int_bloc = yes }
+					set_variable = { global.krai_advantage_bloc = THIS }
+				}
+			}
+		}
+		if = {
+			limit = { check_variable = { global.krai_strongest_bloc = 3 } }
+			if = {
+				limit = {
+					OR = {
+						country_exists = IMP
+						country_exists = NFA
+					}
+				}
+				random_country = {
+					limit = {
+						OR = {
+							original_tag = IMP
+							original_tag = NFA
+						}
+					}
+					set_variable = { global.krai_advantage_bloc = THIS }
+				}
+			}
+			else = {
+				random_country = {
+					limit = { krai_is_ent_bloc = yes }
+					set_variable = { global.krai_advantage_bloc = THIS }
+				}
+			}
+		}
+		if = {
+			limit = { check_variable = { global.krai_strongest_bloc = 4 } }
+			if = {
+				limit = { country_exists = RUS }
+				random_country = {
+					limit = { original_tag = RUS }
+					set_variable = { global.krai_advantage_bloc = THIS }
+				}
+			}
+			else = {
+				random_country = {
+					limit = { krai_is_rus_bloc = yes }
+					set_variable = { global.krai_advantage_bloc = THIS }
+				}
+			}
+		}
+	}
+}

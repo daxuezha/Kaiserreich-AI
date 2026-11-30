@@ -1,0 +1,185 @@
+# KRAI 2WK Narrative AI - On Actions（调度接线 + 生命周期钩子；I7）
+# ============================================================================
+# 接线总表与验证状态见 _agent_buffer/impl/报告_I7.md（I14 交叉验证入口）。
+# on_action 名 13 个全部经官方 common/on_actions/_documentation.md（2024-11 版）
+# 清单逐一核对；on_actions 跨文件合并执行（ch02 §7.5.9），不覆盖 KR 同名钩子。
+# 本文件不定义任何 effect/复杂逻辑：调度体在 scripted_effects/krai_scheduler.txt，
+# 生命周期效果在 krai_lifecycle.txt（I13，交付中）；本文件只做单效果/if 过滤接线。
+# ============================================================================
+
+on_actions = {
+
+	# ---- 初始化（ch05 §2.2 / ch09 §2.3）----
+	# krai_init_variables（I6a #01）内部有 krai_initialized 幂等守卫，此处不重复守卫。
+	# krai_ui_init（krai_cfx.txt，R6-W2D）：UI 状态/cfx 变量幂等初始化；
+	# on_startup 仅新开局触发，旧档读入兜底挂 krai_daily_scheduler 顶部（双挂）。
+	on_startup = {
+		effect = {
+			krai_init_variables = yes
+			krai_ui_init = yes
+		}
+	}
+
+	# ---- 每日调度宿主（ch05 §2.1：单次执行载体）----
+	# 裸 on_daily 对每个国家各触发一次（约 130 次/日），全局计数器必须挂
+	# on_daily_TAG 单宿主。GER 开局必然存在（KR）；GER 被完全吞并 → 调度
+	# 暂停（计数器冻结，不出错），由 ch12 手动重置兜底（ch05 §2.1 已接受代价）。
+	# 调度体 = krai_daily_scheduler（krai_scheduler.txt，全 mod 唯一定义）。
+	on_daily_GER = {
+		effect = {
+			krai_daily_scheduler = yes
+		}
+	}
+
+	# ---- 州控制权变更（ch04 / I6a #16）----
+	# scope：ROOT = 新控制者，FROM = 原控制者，FROM.FROM = 州。
+	# krai_on_state_changed 内部自带 FROM.FROM 寻址与 12 关键州过滤，
+	# 必须在本层裸调用——不得再包 FROM.FROM（会双重寻址；ch09 §2.3 旧稿
+	# 的 FROM.FROM 包裹写法作废，以 I6a 实现为准）。
+	on_state_control_changed = {
+		effect = {
+			krai_on_state_changed = yes
+		}
+	}
+
+	# ---- 生命周期钩子（ch15 三层清理第二层；on_peace 语义 = 该国不再交战）----
+	# 以下 4 个效果属 I13（krai_lifecycle.txt，并行交付中），效果名按 ch15
+	# §3.3/§4.1/§4.2 落定，待 I14 与 I13 报告交叉验证：
+	#   krai_clear_war_modifiers / krai_maybe_advance_phase /
+	#   krai_full_reset / krai_daily_integrity_check
+	# 其余钩子只调 I6a 已交付效果，并按 Q4 过滤（is_ai + krai_is_relevant_country）。
+
+	# 和平：当前 scope = 不再交战的国家（ch15 §4.1）
+	on_peace = {
+		effect = {
+			krai_clear_war_modifiers = yes
+			krai_maybe_advance_phase = yes
+		}
+	}
+
+	# 投降：ROOT = 投降国（ch15 §4.3/§5——只清理，零介入投降判定，Q5 红线）
+	on_capitulation = {
+		effect = {
+			krai_clear_war_modifiers = yes
+		}
+	}
+
+	# 被吞并：ROOT = 胜者，FROM = 被吞并者（ch15 §4.2；FROM 可访问性 Q-L1 已确认）。
+	# col1~col6 全局变量指向清理（ch15 §4.2）属清理逻辑，应内置于 krai_full_reset（I13）。
+	on_annex = {
+		effect = {
+			FROM = {
+				krai_full_reset = yes
+			}
+		}
+	}
+
+	# 取消投降（复国）：先清后加（ch15 B3）
+	on_uncapitulation = {
+		effect = {
+			ROOT = {
+				if = {
+					limit = {
+						is_ai = yes
+						krai_is_relevant_country = yes
+					}
+					krai_clear_country_modifiers = yes
+					krai_apply_country_modifiers = yes
+				}
+			}
+		}
+	}
+
+	# 和会解放：重置（ch15 §5；下次周期刷新按当前归属重施加）
+	on_liberate = {
+		effect = {
+			ROOT = {
+				if = {
+					limit = {
+						is_ai = yes
+						krai_is_relevant_country = yes
+					}
+					krai_clear_country_modifiers = yes
+				}
+			}
+		}
+	}
+
+	# 被傀儡：重置（ch15 §5）
+	on_puppet = {
+		effect = {
+			ROOT = {
+				if = {
+					limit = {
+						is_ai = yes
+						krai_is_relevant_country = yes
+					}
+					krai_clear_country_modifiers = yes
+				}
+			}
+		}
+	}
+
+	# 退阵营：清理 + 立即按当前 faction 重新归属（ch15 §5 / Q2）
+	on_leave_faction = {
+		effect = {
+			ROOT = {
+				if = {
+					limit = {
+						is_ai = yes
+						krai_is_relevant_country = yes
+					}
+					krai_clear_country_modifiers = yes
+					krai_apply_country_modifiers = yes
+				}
+			}
+		}
+	}
+
+	# 内战结束：ROOT = 胜者，FROM = 被吞并方（vanilla 00_on_actions.txt:1410）。
+	# FROM 的清理由本钩子伴随触发的 on_annex（→ krai_full_reset）承担，不重复。
+	on_civil_war_end = {
+		effect = {
+			ROOT = {
+				if = {
+					limit = {
+						is_ai = yes
+						krai_is_relevant_country = yes
+					}
+					krai_clear_country_modifiers = yes
+				}
+			}
+		}
+	}
+
+	# 政府流亡：暂停施加 = 清空现行修正（ch15 §5；恢复见 on_exile_government_reinstated）
+	on_government_exiled = {
+		effect = {
+			ROOT = {
+				if = {
+					limit = {
+						is_ai = yes
+						krai_is_relevant_country = yes
+					}
+					krai_clear_country_modifiers = yes
+				}
+			}
+		}
+	}
+
+	# 流亡政府回归：先清后加（ch15 §4.4 + B3）
+	on_exile_government_reinstated = {
+		effect = {
+			ROOT = {
+				if = {
+					limit = {
+						is_ai = yes
+						krai_is_relevant_country = yes
+					}
+					krai_clear_country_modifiers = yes
+					krai_apply_country_modifiers = yes
+				}
+			}
+		}
+	}
+}

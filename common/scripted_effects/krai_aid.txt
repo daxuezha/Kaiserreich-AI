@@ -1,0 +1,278 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 装备支援 + 运输船附赠（ch16 §3/§4，R3 裁决 7/8）
+# 文件：common/scripted_effects/krai_aid.txt（I21）
+##############################################################################
+# 用途：
+#   R3 裁决 7（装备支援，_agent_buffer/04_R3裁决记录.md §二.7）：
+#     同阵营必给（无视意愿）；保独国→被保独国无偿给（无视意愿）；
+#     跨阵营零干预；载体 send_equipment（脚本直送无关系前置，事实 4/7）。
+#   R3 裁决 8（运输船 110% 规则，§二.8）：
+#     缺口 = max(0, 分档目标值 − 接收方 num_equipment@convoy)；
+#     目标值初值 主要国 300 / 一般国 150（is_major 判别，I18 调参）；
+#     给予封顶 = 对方缺口 × 110%；自保底线 = 自身库存 − 自身目标 × 110%
+#     （低于底线不给）；载体一律 add_equipment_to_stockpile type=convoy_1
+#     （send_equipment 转运输船 0 先例，禁用）；每次援助瞬间重算，不缓存。
+#
+# 本文件 effect 全名清单（共 3 个）：
+#   01 krai_aid_monthly_scan       月度扫撞（调度器入口；间隔变量
+#                                  krai_interval_aid 默认 30 天 + 计数器
+#                                  krai_counter_aid，接线归 I24，ch16 §6）
+#   02 krai_aid_send_batch         单对支援执行（helper；捐赠方 scope，
+#                                  接收方 = global.krai_tmp_aid_recipient）
+#   03 krai_aid_convoy_complement  运输船 110% 附赠（helper；捐赠方 scope，
+#                                  同上；ch11 §8 紧急转移路径由 I24 在
+#                                  krai_do_emergency_transfer 内设置接收方
+#                                  变量后内联调用，ch16 §4.5）
+#
+# 变量契约（I24 对接）：
+#   global.krai_aid_enabled        总开关 1/0（默认 1；读法 fail-closed：
+#                                  未初始化按 0 读 = 关（R5-C 勘误：原注
+#                                  「未初始化 = 恒开」方向颠倒）；初始化 =
+#                                  krai_effects.txt on_startup 置 1；ch12
+#                                  开关决议归 I24）
+#   调用 03 前置：调用方必须已 set_variable = { global.krai_tmp_aid_recipient
+#   = <接收方> }（03 内只做 country_exists 悬挂守卫，不自行设置）。
+#   运行临时变量（效果尾部清零；KR 同惯例残留无害）：
+#     global.krai_tmp_aid_donor / global.krai_tmp_aid_recipient
+#     global.krai_tmp_convoy_gap / global.krai_tmp_convoy_need
+#     global.krai_tmp_convoy_stock / global.krai_tmp_convoy_floor
+#     global.krai_tmp_convoy_give / global.krai_tmp_convoy_take
+#     krai_tmp_aid_amt（国家级，捐赠方本地，同 krai_levers 的
+#     krai_tmp_weaken_eq 惯例）
+#
+# 自由裁量（ch16 §3 未细化部分，保守实现，报告_I21.md 登记）：
+#   D1 支援装备种类 = infantry_equipment / artillery / support_equipment
+#      三类通用陆军装备（krai_levers ② 已实证 archetype）；数量 = 捐赠方
+#      num_equipment × 5% 库存比例封顶（每月一次 = 30 天扫撞间隔），
+#      dribble 守卫：计算量 > 50 才发。
+#   D2 接收方须 has_war = yes（ch16 §3 表未写战时条件，按 §4.5「应接受」
+#      作交战理解——和平国月月收援助无意义且空耗捐赠方）。
+#   D3 捐赠方限 is_ai + krai_is_relevant_country（Q4 玩家本国不被强制
+#      输出）；接收方不限 AI（同阵营必给含玩家成员，收援助非负担）。
+#   D4 敌对熔断：捐赠方/接收方互相开战或持 wargoal 即不发（ch16 §4.2
+#      「敌对/互为宣战目标即停止未来援助」；已到账不追回）。
+#
+# 语法核实（官方文档实查 + vanilla/KR 实证，2026-11-28）：
+#   · send_equipment：effects 文档 6551（COUNTRY；target/type/amount）；
+#     KR 参数实证 00 Pre-War events.txt:1416-1420（target=GER type=
+#     support_equipment amount=1500，无库存/关系前置）；amount 变量：
+#     vanilla WTT_politcal_power_struggle_decisions.txt:7968
+#     （FROM.equipment_amount_for_support_@ROOT）。
+#   · num_equipment@convoy：dynamic_variables 文档 564-565；vanilla 决策
+#     先例 NOR.txt:38-46（check_variable var = num_equipment@convoy）；
+#     KR 变量运算先例 01 generic_short_term_goals.txt:311
+#     （add = num_equipment@convoy，存活用法）。
+#   · add_equipment_to_stockpile：effects 文档 1253-1265（amount 支持变量、
+#     负数 = 扣减、producer 可选标注生产国）；convoy_1 先例 vanilla
+#     NOR.txt:50-51。
+#   · has_guaranteed：triggers 文档 4052；is_guaranteed_by：5705；
+#     is_in_faction_with：5773；is_major：5959；has_wargoal_against：
+#     5134；has_capitulated：3388；has_war：5073；has_war_with：5100；
+#     every_faction_member：effects 文档 3918（无阵营时只作用于自身 →
+#     必须 original_tag 排除自身）。
+#   · original_tag = PREV（every_faction_member limit 内排除自身，PREV =
+#     来源国）：triggers 文档 7061（Supported Targets 含 PREV）。
+#   · multiply_variable 小数字面量：vanilla china_nationalist_sea.txt:7282
+#     （×0.75）、13_goe_on_actions.txt:259（×2.5）。
+#   · var:global.<名> = { } 入作用域 + PREV 指向来源：krai_levers.txt:258
+#     （本项目先例，原 vanilla NSB_Soviet.txt:12472）；target =
+#     var:global.<名>：krai_levers.txt:313/330；trigger 内 var: 入 scope：
+#     krai_levers.txt:254（random_state limit 内）。
+#   · has_war_with = var:global.<名>（trigger 接 var: 目标）：KR
+#     ai_strategy/GER.txt:1004（is_guaranteed_by / is_in_faction_with
+#     同族用法，待实测项见报告）。
+#   · check_variable 短式仅 = / > / <（triggers 文档 2136-2158，D2 规）；
+#     >= 一律 NOT { < } 包裹。
+#   · 禁用清单遵守：save_event_target_as / send_equipment_fraction /
+#     transfer_units_fraction / is_at_war / any_faction_member /
+#     INT/ENT scope 全 0 命中（check.py §2/§3 复核）。
+##############################################################################
+
+# ============ 01 月度扫撞（调度器入口；ch16 §3/§4 + §6） ============
+# 全量扫两类关系对（裁决 7）：
+#   路径 A 同阵营必给（无视意愿）——every_faction_member 排除自身；
+#   路径 B 保独国→被保独国无偿给（无视意愿）——is_guaranteed_by 反查，
+#          is_in_faction_with 排除已被路径 A 覆盖的同阵营对，防重复发。
+# 跨阵营零干预：本效果不出现任何跨阵营给予分支。
+# 每对只发一批（krai_aid_send_batch）；30 天间隔即「每月一次」。
+
+krai_aid_monthly_scan = {
+	if = {
+		# 总开关（fail-closed：未初始化按 0 读 = 关；正常初始化 = 1 → 开，
+		# krai_effects.txt on_startup；显式置 0 停）
+		limit = { NOT = { check_variable = { global.krai_aid_enabled = 0 } } }
+		every_country = {
+			limit = {
+				is_ai = yes
+				krai_is_relevant_country = yes
+				NOT = { has_capitulated = yes }
+			}
+			set_variable = { global.krai_tmp_aid_donor = THIS }
+			# ---- 路径 A：同阵营必给（无视意愿，裁决 7） ----
+			every_faction_member = {
+				limit = {
+					# 排除自身（every_faction_member 无阵营时含自身，triggers 文档 7061）
+					NOT = { original_tag = PREV }
+					has_war = yes
+					NOT = { has_capitulated = yes }
+				}
+				var:global.krai_tmp_aid_donor = {
+					set_variable = { global.krai_tmp_aid_recipient = PREV }
+					krai_aid_send_batch = yes
+				}
+			}
+			# ---- 路径 B：保独国→被保独国无偿给（无视意愿，裁决 7） ----
+			every_country = {
+				limit = {
+					has_war = yes
+					NOT = { has_capitulated = yes }
+					is_guaranteed_by = var:global.krai_tmp_aid_donor
+					NOT = { is_in_faction_with = var:global.krai_tmp_aid_donor }
+				}
+				var:global.krai_tmp_aid_donor = {
+					set_variable = { global.krai_tmp_aid_recipient = PREV }
+					krai_aid_send_batch = yes
+				}
+			}
+			set_variable = { global.krai_tmp_aid_donor = 0 }
+			set_variable = { global.krai_tmp_aid_recipient = 0 }
+		}
+	}
+}
+
+# ============ 02 单对支援执行（helper；捐赠方 scope） ============
+# 接收方 = global.krai_tmp_aid_recipient（调用方刚设置，必存在）。
+# 链路：敌对熔断（D4）→ 三类装备库存比例封顶发送（D1）→ 运输船 110%
+# 附赠（效果 03，随本批装备即时评估）。
+
+krai_aid_send_batch = {
+	if = {
+		limit = {
+			# 敌对熔断（D4）：互相开战 / 单方持 wargoal 即停发（已到账不追回）
+			NOT = { has_war_with = var:global.krai_tmp_aid_recipient }
+			NOT = { has_wargoal_against = var:global.krai_tmp_aid_recipient }
+			NOT = { var:global.krai_tmp_aid_recipient = { has_wargoal_against = PREV } }
+		}
+		# ---- 步兵装备（主力消耗品类，KR/KRAI 双方通用 archetype） ----
+		set_variable = { krai_tmp_aid_amt = num_equipment@infantry_equipment }
+		multiply_variable = { krai_tmp_aid_amt = 0.05 }
+		if = {
+			limit = { check_variable = { krai_tmp_aid_amt > 50 } }
+			send_equipment = {
+				target = var:global.krai_tmp_aid_recipient
+				type = infantry_equipment
+				amount = krai_tmp_aid_amt
+			}
+		}
+		# ---- 火炮 ----
+		set_variable = { krai_tmp_aid_amt = num_equipment@artillery_equipment }
+		multiply_variable = { krai_tmp_aid_amt = 0.05 }
+		if = {
+			limit = { check_variable = { krai_tmp_aid_amt > 50 } }
+			send_equipment = {
+				target = var:global.krai_tmp_aid_recipient
+				type = artillery_equipment
+				amount = krai_tmp_aid_amt
+			}
+		}
+		# ---- 支援装备 ----
+		set_variable = { krai_tmp_aid_amt = num_equipment@support_equipment }
+		multiply_variable = { krai_tmp_aid_amt = 0.05 }
+		if = {
+			limit = { check_variable = { krai_tmp_aid_amt > 50 } }
+			send_equipment = {
+				target = var:global.krai_tmp_aid_recipient
+				type = support_equipment
+				amount = krai_tmp_aid_amt
+			}
+		}
+		# ---- 运输船 110% 附赠（随本批装备评估，ch16 §4） ----
+		krai_aid_convoy_complement = yes
+	}
+	set_variable = { krai_tmp_aid_amt = 0 }
+}
+
+# ============ 03 运输船 110% 附赠（helper；捐赠方 scope） ============
+# 公式（裁决 8）：
+#   接收方缺口 = max(0, 分档目标值 − num_equipment@convoy)；目标值
+#     主要国 300 / 一般国 150（is_major 判别；I18 调参）。
+#   给予量 = min( 接收方缺口 × 110% , 捐赠方库存 − 捐赠方自身目标 × 110% )
+#   自保底线 = 给出后捐赠方剩余 ≥ 自身目标 × 110%（min 公式已保证）。
+# 载体一律 add_equipment_to_stockpile type=convoy_1（裁决 8：send_equipment
+# 转运输船 0 先例禁用）：捐赠方负数扣减 + 接收方正数入账（producer 标注
+# 捐赠方）。每次调用瞬间重算，不缓存。全量海路依赖判定按 ch16 §4.1 简化
+# 为「缺口 > 0 即触发」（缺口分档即触发）。
+# ch11 §8 紧急转移内联调用（ch16 §4.5）：调用方先设
+# global.krai_tmp_aid_recipient 再调用本效果（接线归 I24）。
+
+krai_aid_convoy_complement = {
+	if = {
+		limit = {
+			country_exists = global.krai_tmp_aid_recipient
+			NOT = { has_war_with = var:global.krai_tmp_aid_recipient }
+		}
+		# ---- 接收方缺口（接收方 scope 内算，写全局临时变量；瞬间重算） ----
+		var:global.krai_tmp_aid_recipient = {
+			set_variable = { global.krai_tmp_convoy_gap = 150 }
+			if = {
+				limit = { is_major = yes }
+				set_variable = { global.krai_tmp_convoy_gap = 300 }
+			}
+			# 动态变量只经 set_variable 赋值（vanilla ITA.txt:88 形态）；
+			# 变量减法一律 subtract_from_variable（effects 文档 :8224；
+			# KR 实证 01 China decisions.txt:4908。R4-A3 P0 修复：
+			# 原虚构 token subtract_variable 三库零先例，已改名）
+			set_variable = { global.krai_tmp_convoy_stock = num_equipment@convoy }
+			subtract_from_variable = { global.krai_tmp_convoy_gap = global.krai_tmp_convoy_stock }
+			if = {
+				limit = { check_variable = { global.krai_tmp_convoy_gap < 0 } }
+				set_variable = { global.krai_tmp_convoy_gap = 0 }
+			}
+			# 缺口 × 110% = 给予封顶（补输送损耗上浮 10%）
+			multiply_variable = { global.krai_tmp_convoy_gap = 1.1 }
+		}
+		# ---- 捐赠方自保底线 = 自身库存 − 自身目标 × 110%（自保冗余 10%） ----
+		set_variable = { global.krai_tmp_convoy_need = 150 }
+		if = {
+			limit = { is_major = yes }
+			set_variable = { global.krai_tmp_convoy_need = 300 }
+		}
+		multiply_variable = { global.krai_tmp_convoy_need = 1.1 }
+		set_variable = { global.krai_tmp_convoy_floor = num_equipment@convoy }
+		subtract_from_variable = { global.krai_tmp_convoy_floor = global.krai_tmp_convoy_need }
+		# ---- 给予量 = min(缺口 × 110%, 底线) ----
+		set_variable = { global.krai_tmp_convoy_give = global.krai_tmp_convoy_gap }
+		if = {
+			limit = { check_variable = { global.krai_tmp_convoy_floor < global.krai_tmp_convoy_give } }
+			set_variable = { global.krai_tmp_convoy_give = global.krai_tmp_convoy_floor }
+		}
+		# ---- 执行（> 0 才给：缺口为 0 或低于自保底线均自然跳过） ----
+		if = {
+			limit = { check_variable = { global.krai_tmp_convoy_give > 0 } }
+			# 捐赠方扣减（0 − give 取负，规避负数字面量；负数 = 扣减：
+			# effects 文档 1263；vanilla 负数先例 AAT_Finland.txt:3445-3449）
+			set_variable = { global.krai_tmp_convoy_take = 0 }
+			subtract_from_variable = { global.krai_tmp_convoy_take = global.krai_tmp_convoy_give }
+			add_equipment_to_stockpile = {
+				type = convoy_1
+				amount = global.krai_tmp_convoy_take
+			}
+			# 接收方入账（producer = PREV 标注捐赠方：effects 文档 1264；
+			# var: 入 scope 后 PREV 指向来源国：krai_levers.txt:258 同型）
+			var:global.krai_tmp_aid_recipient = {
+				add_equipment_to_stockpile = {
+					type = convoy_1
+					amount = global.krai_tmp_convoy_give
+					producer = PREV
+				}
+			}
+		}
+		# ---- 清零（KR 同惯例残留无害，本文件统一清零） ----
+		set_variable = { global.krai_tmp_convoy_stock = 0 }
+		set_variable = { global.krai_tmp_convoy_gap = 0 }
+		set_variable = { global.krai_tmp_convoy_need = 0 }
+		set_variable = { global.krai_tmp_convoy_floor = 0 }
+		set_variable = { global.krai_tmp_convoy_give = 0 }
+		set_variable = { global.krai_tmp_convoy_take = 0 }
+	}
+}

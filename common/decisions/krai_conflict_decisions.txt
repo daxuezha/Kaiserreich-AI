@@ -1,0 +1,24 @@
+# KRAI 2WK Narrative AI - Conflict Management Decisions（退役壳；R6-W2D 2026-11-30）
+# ============================================================================
+# R6-W2D UX 重构：常驻决议归零（KRAI_UX整改方案_v20.md S2；验收「常驻决议
+# 数 = 0」）。原 11 项决议（使用指引 / 面板开关 / 槽位锚点选择 ×4 /
+# 槽位释放 ×4）全部由控制台 L3 ② 槽位面板取代：
+#   逻辑 = common/scripted_guis/krai_scripted_gui.txt（krai_ux_console）
+#   界面 = interface/krai_war_status.gui
+#   支撑 = common/scripted_effects/krai_cfx.txt（slot pick/release/apply 序列）
+#
+# 功能对应（旧决议 → 新控制台入口）：
+#   krai_cm_toggle                 → 悬浮图标窗 + L1 槽位 tab（6-9）
+#   krai_cm_slot<N>_pick（4）      → L3 ② 槽位面板 CYCLE 按钮（锚点国循环，
+#                                     krai_cfx.txt slot 序列）
+#   krai_cm_slot<N>_clear（4）     → L3 ② RELEASE 按钮（cancel 回退 + 归零，
+#                                     krai_conflicts_cancel_preset 消费链原样）
+#   krai_cm_guide                  → Tooltip 化（KRAI_UX_TT_SLOT_TAB）
+#
+# I22/I23 变量契约不变：slot<N>_tag/_ending/_arc/_duration/_player_set/_cancel
+# 仍为唯一写入集（现由 krai_cfx.txt slot 序列写入）；旧 UI 状态变量
+# global.krai_ui_cm_on / krai_ui_cm_slot 随旧面板退役（零读者，不迁移）。
+#
+# 本文件保留为注释空壳（不删除）：维持 check.py S7 文件名前缀契约与归档链。
+# 分类已同步清空（categories/krai_conflict_categories.txt 同为退役壳）。
+# ============================================================================

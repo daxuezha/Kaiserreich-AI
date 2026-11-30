@@ -1,0 +1,89 @@
+##############################################################################
+# KRAI 2WK Narrative AI - AI Strategy（战时扩军倾向）
+# 文件：common/ai_strategy/krai_ai_strategy.txt（I11，ch09 §3）
+##############################################################################
+# 第一期方案 B（Q10 裁决：per-country 方向为二期素材）：
+#   本文件只含「资源配置类」ai_strategy —— role_ratio / build_army /
+#   equipment_production_factor 三规则（ch02 §9.7 决策 B、ch02 §9.10 写法、
+#   ch13 §5 第一期路线）。ch08/ch13 的 per-country 方向类策略（主攻方向/
+#   海军/空权/unit_ratio/dont_defend_ally_borders/front_unit_request/
+#   send_volunteers_desire 等）第一期全部不做，留待二期方案 C。
+#
+# 机制说明（ch02 §9.8，已核实）：
+#   ai_strategy 为叠加（additive）语义，不覆盖 KR 原有策略；KR 禁止扩军
+#   的做法是加 value = -1000 抵消而非删除（00_production.txt
+#   division_limiter）。本文件数值全部为小幅正偏置，与 KR 原策略同向
+#   叠加，不反向冲突。
+#
+# 总开关（ch02 §9.9 控制措施，必做）：
+#   enable 首条检查 global.krai_enable_ai_strategy = 1；为 0（或未设，
+#   未设读 0）时本策略整体失效，等价「原版 KR」。注意：该开关的初始化
+#   不在本文件职责内（本任务只允许写本文件），见 _agent_buffer/impl/
+#   报告_I11.md 遗留问题。
+#
+# 语法核实（KR common/ai_strategy/_documentation.md 实查，2026-11-28）：
+#   · 结构 allowed/enable/abort_when_not_enabled/ai_strategy：文档 170-195；
+#     abort_when_not_enabled = yes：文档 190。
+#   · role_ratio / build_army / equipment_production_factor 均在 token
+#     清单（文档 79/85/107）；比例语义「基准 100 + value」（文档 159-163：
+#     "Unit ratios are calculated as a base of 100 plus the value"）。
+#   · id 取值依据：
+#     - role_ratio / build_army 的 id = AI 师角色，来自 common/ai_templates/
+#       各文件的 role = 定义：infantry（infantry_default.txt:27 等）、
+#       armor_role（armour.txt:6）。KR 实证：00_production.txt:12-16
+#       （build_army id = armor_role / infantry …）、:24-26（role_ratio
+#       id = infantry）。
+#       ⚠ ch02 §9.10 草稿的 role_ratio/build_army 写的是 id = armor，
+#       但 KR 自己的注释（ai_templates/armour.txt:6）明确：armor 是
+#       「所有坦克装备类型的硬编码关键字」，装甲师角色叫 armor_role
+#       （"to distinguish from armor"）；KR 全库 build_army 从无 id = armor。
+#       故师角色一律用 armor_role（详见报告_I11.md ②）。
+#     - equipment_production_factor 的 id = 装备类别，来自
+#       common/script_enums.txt 的 script_enum_equipment_category：
+#       armor（117 行）、infantry（120 行）均在列；KR 实证：
+#       GER.txt:1949-1951（id = armor）、00_production.txt:47-48
+#       （id = infantry）。
+#   · enable / abort_when_enabled 结构内只能放 trigger（历史踩坑）——
+#     本文件 enable 只含 check_variable / has_war 两个触发器，
+#     无任何 if / set_variable / effect 类写法。
+#   · check_variable 短式仅支持 = / > / <（项目核实记录，
+#     krai_effects.txt:89，出处 triggers 文档 2136-2158）——「阶段
+#     >= 1」用 global.krai_phase > 0 表达（phase 为 0~5 整数，等价）。
+##############################################################################
+
+# ============ 战时扩军（ch02 §9.10 方案 B 第一期唯一策略） ============
+# 语义：KRAI 管辖国家进入战争阶段（krai_phase >= 1，即「德军闪击」及
+# 之后；避免战前军备竞赛）且处于战争时，略微上调步兵/装甲的编成比例、
+# 目标师数与装备产能——让 AI 借助 ch03 的训练/建造加速「自己扩军」，
+# 而不是被凭空送部队。对所有管辖国家一视同仁，不按阵营/国家分支
+# （Q10 红线：无任何 per-country 内容）。
+krai_wartime_expansion = {
+	# 第一步过滤（文档 170-175：allowed 应避免昂贵触发器）——
+	# KRAI 管辖 25 国（krai_triggers.txt，I2 交付）
+	allowed = {
+		krai_is_relevant_country = yes
+	}
+	# 仅触发器：总开关 + 已进入战争阶段 + 处于战争
+	enable = {
+		check_variable = { global.krai_enable_ai_strategy = 1 }
+		check_variable = { global.krai_phase > 0 }
+		has_war = yes
+	}
+	# enable 不再成立即停用（文档 190）
+	abort_when_not_enabled = yes
+
+	# ---- 规则 1：role_ratio（师角色编成比例，基准 100 + value） ----
+	# 步兵 +15（100 → 115），装甲师角色 +10（100 → 110）
+	ai_strategy = { type = role_ratio id = infantry   value = 15 }
+	ai_strategy = { type = role_ratio id = armor_role value = 10 }
+
+	# ---- 规则 2：build_army（目标师数量，正向偏置） ----
+	# 步兵 +10、装甲师角色 +10
+	ai_strategy = { type = build_army id = infantry   value = 10 }
+	ai_strategy = { type = build_army id = armor_role value = 10 }
+
+	# ---- 规则 3：equipment_production_factor（装备产能感知需求） ----
+	# 步兵装备 +20%，装甲（坦克类装备）+15%
+	ai_strategy = { type = equipment_production_factor id = infantry value = 20 }
+	ai_strategy = { type = equipment_production_factor id = armor    value = 15 }
+}

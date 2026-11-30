@@ -1,0 +1,407 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 剧本与干预层（Scenario & Intervention）
+# 文件：common/scripted_effects/krai_scenarios.txt（I6b，ch09 §3 / ch11）
+##############################################################################
+# 用途（与 I6a krai_effects.txt 的职责分界，跨文件合并不冲突）：
+#   本文件 = 剧本层（ch11）：
+#     · 剧本切换（3 剧本 + 自由模式，Q11：原剧本 4「万国混战」已删除）
+#     · 剧本层系数表写入（16 个 global.krai_scn_*，供 I6a 的
+#       krai_compute_coefficients 连乘；数值 = ch11 §4.3 三张表）
+#     · 补偿开关 / 终局约束变量写入（Q6 分层并存：剧本定大方向、
+#       补偿纠偏过程、服从剧本终局；自由模式补偿独立运行——
+#       补偿机制本体在 I6a，本文件只写开关与约束变量）
+#     · 阶段阈值覆盖写入（变量定义权 = ch07 §2.3，本文件只写值，
+#       不建第二套阈值机）
+#     · 干预重算入口（krai_on_intervention → 调 I6a 的 krai_refresh_all）
+#     · 强制结局（Q5：玩家显式触发，无视常规守卫，surrender 类修正
+#       全 mod 唯一合法入口；自动链路零介入——红线）
+#   核心引擎效果（刷新 / 清理 / 施加 / 阶段推进 / 补偿机制本体）全部在
+#   krai_effects.txt（I6a），本文件只调用、不重复定义。
+#
+# 裁决依据（_agent_buffer/03_裁决记录_R1R2_v2.8执行令.md）：
+#   Q5  强制结局可逆转 + 红线统一：「自动投降判定零介入；玩家显式执行的
+#       强制结局是唯一例外」。krai_enforce_ending 效果内不做任何
+#       surrender_progress / 战况 / 阶段前置检查（可逆转战局）。
+#   Q6  剧本 × 自动补偿 = 分层并存（非冻结）：剧本定大方向，补偿实时
+#       纠偏过程并服从剧本终局；自由模式下补偿独立运行，无终局约束。
+#   Q11 剧本 4「万国混战」删除，v1 = 3 剧本 + 自由模式，枚举收窄为 0-3。
+#   Q4  玩家本国完全豁免：krai_refresh_all 内的 is_ai 过滤由 I6a 保证；
+#       本文件强制结局的施加对象同样只取 is_ai = yes 的 AI 国
+#       （玩家显式干预作用于 AI 目标方，是豁免规则的例外语义）。
+#
+# ============ 对外契约 1：本文件 effect 全名清单（8 个） ============
+#   [初始化]
+#   krai_init_scenario_layer               剧本层幂等初始化（自有 flag 守卫；
+#                                          必须由 I6a 的 krai_init_variables
+#                                          在 krai_initialized 守卫块内调用，
+#                                          见下方「接线契约」第 1 条）
+#   [剧本切换（I8 决议调用）]
+#   krai_set_scenario                      切换剧本入口：读
+#                                          global.krai_scenario_next
+#                                          （0 自由 / 1 黄昏 / 2 永续 /
+#                                          3 赤潮），变化才提交并触发
+#                                          全量重算（幂等）
+#   krai_apply_scenario_coefficients       写 16 个剧本系数变量（ch11 §4.3）
+#   krai_apply_scenario_switches           写补偿开关 / 终局约束变量（Q6）
+#   krai_apply_scenario_threshold_overrides 写 ch07 §2.3 阈值变量（只写值）
+#   [干预]
+#   krai_on_intervention                   干预后全量重算（补偿评估 + I6a
+#                                          的 krai_refresh_all；ch12「立即
+#                                          重算」decision 也调它）
+#   [强制结局（I8 决议调用；surrender 类唯一入口）]
+#   krai_enforce_ending                    读 global.krai_scenario_forced：
+#                                          0 取消 / 1 强制帝国公约胜 /
+#                                          2 强制第三国际胜 / 3 预留
+#                                          （v1 无入口）
+#   krai_cancel_forced_ending              幂等移除全部强制类修正（不读
+#                                          变量；krai_manual_reset 复位
+#                                          krai_scenario_forced = 0 后
+#                                          必须调它）
+#
+# ============ 对外契约 2：本文件写入的剧本层变量清单 ============
+#   系数表（16 个；I6a 系数连乘链的剧本层。阵营代号 = ger 帝国公约 /
+#   int 第三国际 / ent 协约国 / rus 莫斯科协定——是阵营代号不是国家
+#   tag，禁 INT / ENT 作 scope）：
+#     global.krai_scn_ger_p1 .. p4 / global.krai_scn_int_p1 .. p4
+#     global.krai_scn_ent_p1 .. p4 / global.krai_scn_rus_p1 .. p4
+#   补偿开关 / 终局约束（Q6；供 I6a 的 krai_run_auto_compensation 第 4 步
+#   读取；favored 编码对齐 krai_scenario_forced：1 = 帝国公约、
+#   2 = 第三国际）：
+#     global.krai_scn_active        0/1：1 = 剧本激活（补偿服从终局）；
+#                                   0 = 自由模式（补偿独立，无终局约束）
+#     global.krai_scn_favored       0/1/2：剧本既定获胜方向
+#                                   （0 无 / 1 帝国公约 / 2 第三国际）
+#     global.krai_scn_endgame_phase 默认 4：既定失败方补偿衰减归零的
+#                                   起始阶段（「终局执行窗口」）
+#   阈值覆盖（变量定义权 = ch07 §2.3；本文件只写值，I6a 的
+#   krai_check_phase_transition 按同名 global. 变量读取）：
+#     global.krai_phase12_days / global.krai_phase12_sp
+#     global.krai_phase23_sp / global.krai_phase34_sp
+#   剧本状态（ch11 §11；v2.8 唯一名声明：强制结局变量只用
+#   global.krai_scenario_forced，原双名 global.krai_scn_end 已裁撤，
+#   全 mod 禁用旧名）：
+#     global.krai_scenario          0 自由 / 1 黄昏 / 2 永续 / 3 赤潮
+#     global.krai_scenario_next     krai_set_scenario 的传入参数
+#     global.krai_scenario_forced   0 不干预 / 1 强制帝国公约胜 /
+#                                   2 强制第三国际胜 / 3 预留
+#
+# ============ 接线契约（I6a / I8 / I13 / I14 必读） ============
+#   1. krai_init_variables（I6a，ch05 §2.2）必须在 krai_initialized flag
+#      守卫块内追加：krai_init_scenario_layer = yes。
+#      不接线的后果：16 个 krai_scn_* 系数变量悬空（未定义变量按 0 参与
+#      运算），I6a 的系数连乘链把全部修正值乘成 0 —— mod 静默失效。
+#      （krai_set_scenario 的守卫含自愈分支：剧本层未初始化时点任何切换
+#      决议都会补写一遍；但「从未点决议」的场景只能靠本条接线兜底。）
+#   2. krai_manual_reset（I6a，ch09 §2.1）在复位
+#      global.krai_scenario_forced = 0 之后必须调用：
+#      krai_cancel_forced_ending = yes（移除强制类修正，幂等）。
+#   3. I8 决议（ch12 §7）对接：
+#      · krai_set_scn_free / default / gerwin / intwin：
+#          set_variable = { global.krai_scenario_next = 0/1/2/3 }
+#          krai_set_scenario = yes
+#      · krai_force_ger / int / none：
+#          set_variable = { global.krai_scenario_forced = 1/2/0 }
+#          krai_enforce_ending = yes
+#      · krai_force_refresh（立即重算）：krai_on_intervention = yes
+#   4. krai_daily_integrity_check（I13，ch15）可追加幂等调用
+#      krai_init_scenario_layer = yes（自有 flag 守卫，老存档自愈）。
+#
+# ============ 修正引用契约 ============
+#   · krai_dm_forced_collapse（强制结局主修正，ch11 §7.4）：已由 I6c
+#     补齐定义（krai_modifiers_country.txt:302；R5 勘误 R4-P2-10：原
+#     「截至 Wave 1 尚未定义」声明过期，定义缺口已闭合）。该修正不进
+#     krai_clear_country_modifiers 的 13 类清理清单（强制状态须在常规
+#     刷新后存活，只能经 krai_cancel_forced_ending 撤销）。
+#   · krai_dm_overstretch（成员常规崩溃 debuff）：Wave 1 已定义
+#     （krai_modifiers_country.txt），变量基准取自 I3b 的
+#     krai_base_GER_overstretch（全量赋值规则见该文件头）。
+#   · 成员 debuff 不乘强度 / 剧本系数：强制结局是玩家显式动作，
+#     直接施加标准档数值（设计如此，ch11 §7.4）。
+#
+# ============ 红线自查 ============
+#   · surrender 类修正全 mod 唯一入口 = krai_enforce_ending（Q5）；
+#     效果内无任何 surrender_progress / 战况 / 阶段前置守卫。
+#   · 自动链路（系数 / 阈值 / 开关写入）零 surrender 类字段。
+#   · 不写 declare_war_on / create_wargoal / add_to_faction /
+#     leave_faction / peace 类；不用 INT / ENT 作 scope；
+#     不用 save_event_target_as；阶段阈值只写 ch07 §2.3 的 4 个变量。
+#
+# 语法核实（官方文档实查，见报告_I6b.md §⑤）：
+#   is_faction_leader triggers_documentation.md:5589（COUNTRY scope）
+#   is_ai            triggers_documentation.md:5293
+#   check_variable   triggers_documentation.md:2136
+#   has_global_flag  triggers_documentation.md:4027
+#   add_dynamic_modifier  effects_documentation.md:1154
+#   remove_dynamic_modifier effects_documentation.md:5979
+#   every_country    effects_documentation.md:3841
+#   if / else_if / else  effects_documentation.md:4678
+#   set_variable     effects_documentation.md:7890
+#   set_global_flag  effects_documentation.md:7087
+##############################################################################
+
+# ============ 初始化（幂等；接线契约第 1 条） ============
+
+krai_init_scenario_layer = {
+	if = {
+		limit = { NOT = { has_global_flag = krai_scenario_layer_initialized } }
+		# 剧本状态初始化（ch11 §11；与 I6a 的 krai_init_variables 同值幂等，
+		# 两侧谁先执行结果一致）
+		set_variable = { global.krai_scenario = 1 }
+		set_variable = { global.krai_scenario_next = 1 }
+		set_variable = { global.krai_scenario_forced = 0 }
+		# 剧本层变量按当前剧本（默认 1 = 帝国黄昏）写入
+		krai_apply_scenario_coefficients = yes
+		krai_apply_scenario_switches = yes
+		krai_apply_scenario_threshold_overrides = yes
+		set_global_flag = krai_scenario_layer_initialized
+	}
+}
+
+# ============ 剧本切换（ch11 §11.1 骨架；I8 决议唯一入口） ============
+
+krai_set_scenario = {
+	# 守卫：剧本实际变化，或剧本层尚未初始化（接线缺失自愈分支）时执行
+	if = {
+		limit = {
+			OR = {
+				NOT = { check_variable = { global.krai_scenario = global.krai_scenario_next } }
+				NOT = { has_global_flag = krai_scenario_layer_initialized }
+			}
+		}
+		set_variable = { global.krai_scenario = global.krai_scenario_next }
+		# 写入该剧本的系数表 / 补偿开关 / 阈值覆盖值
+		krai_apply_scenario_coefficients = yes
+		krai_apply_scenario_switches = yes
+		krai_apply_scenario_threshold_overrides = yes
+		# 按「新剧本 + 当前战况 + 当前 phase」全量重算（ch11 §9）
+		krai_on_intervention = yes
+	}
+}
+
+# ============ 剧本系数表（ch11 §4.3 三张表 + 自由模式中性） ============
+# 16 个变量按剧本一次写全；I6a 的 krai_compute_coefficients 按国按阶段
+# 取对应行列连乘（最终值 = 基准 × 剧本 × 强度乘数 × 补偿，clamp ±0.30）。
+
+krai_apply_scenario_coefficients = {
+	# —— 自由模式（0）：无既定曲线、无既定结局，系数全 1.0（中性） ——
+	if = {
+		limit = { check_variable = { global.krai_scenario = 0 } }
+		set_variable = { global.krai_scn_ger_p1 = 1.0 }
+		set_variable = { global.krai_scn_ger_p2 = 1.0 }
+		set_variable = { global.krai_scn_ger_p3 = 1.0 }
+		set_variable = { global.krai_scn_ger_p4 = 1.0 }
+		set_variable = { global.krai_scn_int_p1 = 1.0 }
+		set_variable = { global.krai_scn_int_p2 = 1.0 }
+		set_variable = { global.krai_scn_int_p3 = 1.0 }
+		set_variable = { global.krai_scn_int_p4 = 1.0 }
+		set_variable = { global.krai_scn_ent_p1 = 1.0 }
+		set_variable = { global.krai_scn_ent_p2 = 1.0 }
+		set_variable = { global.krai_scn_ent_p3 = 1.0 }
+		set_variable = { global.krai_scn_ent_p4 = 1.0 }
+		set_variable = { global.krai_scn_rus_p1 = 1.0 }
+		set_variable = { global.krai_scn_rus_p2 = 1.0 }
+		set_variable = { global.krai_scn_rus_p3 = 1.0 }
+		set_variable = { global.krai_scn_rus_p4 = 1.0 }
+	}
+	# —— 剧本 A：帝国黄昏（1，默认）：德国闪击成功 → 僵持 → 被反推 →
+	#     战败；结局倾向第三国际（ch11 §4.3 表 A） ——
+	else_if = {
+		limit = { check_variable = { global.krai_scenario = 1 } }
+		set_variable = { global.krai_scn_ger_p1 = 1.2 }
+		set_variable = { global.krai_scn_ger_p2 = 1.0 }
+		set_variable = { global.krai_scn_ger_p3 = 0.7 }
+		set_variable = { global.krai_scn_ger_p4 = 0.5 }
+		set_variable = { global.krai_scn_int_p1 = 1.0 }
+		set_variable = { global.krai_scn_int_p2 = 1.0 }
+		set_variable = { global.krai_scn_int_p3 = 1.3 }
+		set_variable = { global.krai_scn_int_p4 = 1.5 }
+		set_variable = { global.krai_scn_ent_p1 = 0.9 }
+		set_variable = { global.krai_scn_ent_p2 = 1.0 }
+		set_variable = { global.krai_scn_ent_p3 = 1.1 }
+		set_variable = { global.krai_scn_ent_p4 = 1.2 }
+		set_variable = { global.krai_scn_rus_p1 = 1.0 }
+		set_variable = { global.krai_scn_rus_p2 = 1.0 }
+		set_variable = { global.krai_scn_rus_p3 = 1.1 }
+		set_variable = { global.krai_scn_rus_p4 = 1.2 }
+	}
+	# —— 剧本 B：帝国永续（2）：德国顶住两线 → 逐个击破 → 最终胜利；
+	#     结局倾向帝国公约（ch11 §4.3 表 B） ——
+	else_if = {
+		limit = { check_variable = { global.krai_scenario = 2 } }
+		set_variable = { global.krai_scn_ger_p1 = 1.3 }
+		set_variable = { global.krai_scn_ger_p2 = 1.15 }
+		set_variable = { global.krai_scn_ger_p3 = 1.0 }
+		set_variable = { global.krai_scn_ger_p4 = 1.1 }
+		set_variable = { global.krai_scn_int_p1 = 0.9 }
+		set_variable = { global.krai_scn_int_p2 = 0.95 }
+		set_variable = { global.krai_scn_int_p3 = 1.0 }
+		set_variable = { global.krai_scn_int_p4 = 0.9 }
+		set_variable = { global.krai_scn_ent_p1 = 0.9 }
+		set_variable = { global.krai_scn_ent_p2 = 1.0 }
+		set_variable = { global.krai_scn_ent_p3 = 1.0 }
+		set_variable = { global.krai_scn_ent_p4 = 1.0 }
+		set_variable = { global.krai_scn_rus_p1 = 1.0 }
+		set_variable = { global.krai_scn_rus_p2 = 0.95 }
+		set_variable = { global.krai_scn_rus_p3 = 1.0 }
+		set_variable = { global.krai_scn_rus_p4 = 0.9 }
+	}
+	# —— 剧本 C：赤潮西涌（3）：国际共运快速反攻 → 直取柏林 → 赤化
+	#     欧洲；结局倾向第三国际（ch11 §4.3 表 C） ——
+	else_if = {
+		limit = { check_variable = { global.krai_scenario = 3 } }
+		set_variable = { global.krai_scn_ger_p1 = 1.1 }
+		set_variable = { global.krai_scn_ger_p2 = 0.95 }
+		set_variable = { global.krai_scn_ger_p3 = 0.6 }
+		set_variable = { global.krai_scn_ger_p4 = 0.4 }
+		set_variable = { global.krai_scn_int_p1 = 1.1 }
+		set_variable = { global.krai_scn_int_p2 = 1.15 }
+		set_variable = { global.krai_scn_int_p3 = 1.4 }
+		set_variable = { global.krai_scn_int_p4 = 1.6 }
+		set_variable = { global.krai_scn_ent_p1 = 0.9 }
+		set_variable = { global.krai_scn_ent_p2 = 1.0 }
+		set_variable = { global.krai_scn_ent_p3 = 1.1 }
+		set_variable = { global.krai_scn_ent_p4 = 1.2 }
+		set_variable = { global.krai_scn_rus_p1 = 1.0 }
+		set_variable = { global.krai_scn_rus_p2 = 1.05 }
+		set_variable = { global.krai_scn_rus_p3 = 1.15 }
+		set_variable = { global.krai_scn_rus_p4 = 1.25 }
+	}
+}
+
+# ============ 补偿开关 / 终局约束（Q6 分层并存；机制本体 = I6a） ============
+# 「补偿服从剧本终局」：补偿只能纠偏过程，不能改写剧本既定结局；
+# 自由模式（krai_scn_active = 0）补偿独立运行，无终局约束。
+
+krai_apply_scenario_switches = {
+	# —— 自由模式（0）：补偿独立运行 ——
+	if = {
+		limit = { check_variable = { global.krai_scenario = 0 } }
+		set_variable = { global.krai_scn_active = 0 }
+		set_variable = { global.krai_scn_favored = 0 }
+		set_variable = { global.krai_scn_endgame_phase = 4 }
+	}
+	# —— 剧本激活（1/2/3）：补偿纠偏过程、服从剧本终局 ——
+	else = {
+		set_variable = { global.krai_scn_active = 1 }
+		set_variable = { global.krai_scn_endgame_phase = 4 }
+		# 终局方向：帝国永续（2）倾向帝国公约；黄昏（1）/ 赤潮（3）
+		# 倾向第三国际（编码对齐 krai_scenario_forced：1 = ger / 2 = int）
+		if = {
+			limit = { check_variable = { global.krai_scenario = 2 } }
+			set_variable = { global.krai_scn_favored = 1 }
+		}
+		else = {
+			set_variable = { global.krai_scn_favored = 2 }
+		}
+	}
+}
+
+# ============ 阶段阈值覆盖（ch11 §5.2 → ch07 §2.3 变量，只写值） ============
+# 基准值 = ch07 §2.3 默认（180 天 / 0.12 / 0.35 / 0.70）；
+# 剧本只做定向微调（ch07 §2.3 剧本覆盖接口的示例值）。
+
+krai_apply_scenario_threshold_overrides = {
+	# 基准（自由模式 / 帝国黄昏不覆盖，用 ch07 基准值）
+	set_variable = { global.krai_phase12_days = 180 }
+	set_variable = { global.krai_phase12_sp = 0.12 }
+	set_variable = { global.krai_phase23_sp = 0.35 }
+	set_variable = { global.krai_phase34_sp = 0.70 }
+	# 帝国永续（2）：调高进入「对方反攻期」的阈值（对方更难翻身）
+	if = {
+		limit = { check_variable = { global.krai_scenario = 2 } }
+		set_variable = { global.krai_phase23_sp = 0.40 }
+	}
+	# 赤潮西涌（3）：提前进入反攻期（降低 1→2 时间阈值）
+	if = {
+		limit = { check_variable = { global.krai_scenario = 3 } }
+		set_variable = { global.krai_phase12_days = 120 }
+	}
+}
+
+# ============ 干预重算（ch11 §9.2；ch12「立即重算」decision 同入口） ============
+
+krai_on_intervention = {
+	# 第 1 步：先触发一次补偿评估，确保干预用最新战况指标
+	# （VP / 核心州占领比例，四阵营；机制本体 = I6a 的
+	#   krai_run_auto_compensation，ch03 §3.7.3）
+	krai_run_auto_compensation = yes
+	# 第 2 步：全量刷新（清 → 算 → 施加 → 州级；幂等；
+	# Q4 玩家本国豁免由 krai_refresh_all 内 is_ai 过滤保证）
+	krai_refresh_all = yes
+}
+
+# ============ 强制结局（ch11 §7；Q5：玩家显式触发，无视常规守卫） ============
+# 红线：surrender 类修正全 mod 唯一入口。效果内不做任何
+# surrender_progress / 战况 / 阶段前置检查（可逆转战局）。
+# 唯一变量 = global.krai_scenario_forced（v2.8 统一；krai_scn_end 已废弃）。
+
+krai_enforce_ending = {
+	# 第 0 步（幂等）：先移除全部强制类修正——取消 / 切换目标 /
+	# 重复点击均防残留
+	krai_cancel_forced_ending = yes
+
+	# —— 强制第三国际胜（目标方 = 帝国公约，当前 faction 判定 Q2） ——
+	if = {
+		limit = { check_variable = { global.krai_scenario_forced = 2 } }
+		every_country = {
+			limit = {
+				krai_is_ger_bloc = yes
+				is_ai = yes
+			}
+			if = {
+				limit = { is_faction_leader = yes }
+				# 阵营代表国拿 surrender 类主修正——无视战况，点击即生效
+				# （领袖投降 → 阵营整体投降，故打领袖即打全阵营）；
+				# 常驻压制裁定（2026-11-29 用户裁决，R4-P2-13）：主修正不进常规
+				# 清理链、仅 krai_cancel_forced_ending 可撤销，无衰减/移除窗口
+				add_dynamic_modifier = { modifier = krai_dm_forced_collapse }
+			}
+			else = {
+				# 其余 AI 成员拿常规崩溃 debuff（常规强度类，非 surrender 类）；
+				# 成员级压制为常驻设计裁定（2026-11-29 用户裁决，R4-P2-13），
+				# 无衰减/移除窗口——随战争结束（enable=has_war）自失效
+				krai_base_GER_overstretch = yes
+				add_dynamic_modifier = { modifier = krai_dm_overstretch }
+			}
+		}
+	}
+	# —— 强制帝国公约胜（目标方 = 第三国际；对称处理） ——
+	else_if = {
+		limit = { check_variable = { global.krai_scenario_forced = 1 } }
+		every_country = {
+			limit = {
+				krai_is_int_bloc = yes
+				is_ai = yes
+			}
+			if = {
+				limit = { is_faction_leader = yes }
+				# 常驻压制裁定（2026-11-29 用户裁决，R4-P2-13）：主修正不进常规
+				# 清理链、仅 krai_cancel_forced_ending 可撤销，无衰减/移除窗口
+				add_dynamic_modifier = { modifier = krai_dm_forced_collapse }
+			}
+			else = {
+				# 成员级压制为常驻设计裁定（2026-11-29 用户裁决，R4-P2-13），
+				# 无衰减/移除窗口——随战争结束（enable=has_war）自失效
+				krai_base_GER_overstretch = yes
+				add_dynamic_modifier = { modifier = krai_dm_overstretch }
+			}
+		}
+	}
+	# —— 0 = 取消（第 0 步已完成移除）/ 3 = 预留强制僵持（v1 无入口）：无动作 ——
+}
+
+# ============ 取消强制（幂等；不读任何变量） ============
+# 调用方：krai_enforce_ending 第 0 步 / krai_manual_reset（I6a，接线
+# 契约第 2 条）/ ch12「取消强制」decision 可直调。
+# 后续若加入新强制类修正（如 §7.6 续命 krai_dm_last_stand_prolong），
+# 其 remove 一并加在本效果内。
+
+krai_cancel_forced_ending = {
+	# 成员级 krai_dm_overstretch 不在本效果清理范围 = 常驻设计裁定
+	# （2026-11-29 用户裁决，R4-P2-13 = R5-B P2-1），非缺失；
+	# 见 krai_enforce_ending 两分支内的裁定注释
+	every_country = {
+		limit = { krai_is_relevant_country = yes }
+		remove_dynamic_modifier = { modifier = krai_dm_forced_collapse }
+	}
+}

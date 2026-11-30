@@ -1,0 +1,8 @@
+# 可执行文件或者辅助脚本
+__pycache__/
+*.pyc
+.venv/
+
+# agent运行和debug中间产出文件
+.deveco
+_*

@@ -1,0 +1,1076 @@
+# KRAI 2WK Narrative AI - UX 控制台逻辑（krai_scripted_gui.txt；R6-W2D 拥有本文件）
+# ============================================================================
+# 任务：KRAI_UX整改方案_v20.md 三段式控制台（L1 战争横条 → L2 状态表格
+#       → L3 操作台）+ 悬浮图标入口，退役全部常驻决议控制面。
+#
+# K12 对应关系（.gui = interface/krai_war_status.gui）：
+#   krai_ux_icon     → window_name = "krai_ux_icon_window"
+#   krai_ux_console  → window_name = "krai_ux_console_window"
+#   L2 行渲染        → country_scope_entry_container = krai_ux_table_row
+#
+# 写读分离硬契约（v20 §2 表）：
+#   - 本文件 effects 只写 UI 状态（krai_ui_*）+ B 区契约变量
+#     （§0.1 玩家参数 4 类 / 槽位 W 组 / cfx staging），L2 表格数据
+#     零读取零写入（行数组由 krai_cfx.txt 07 效果域构建）。
+#   - 控制逻辑全部复用既有入口（krai_effects / krai_scenarios /
+#     krai_conflicts / krai_cfx），本文件零机制重写。
+#
+# 行数组架构（全实证链，见 krai_cfx.txt 07 注释）：
+#   持久 global.krai_ux_row_list（KR 00_alerts.txt faction_joining_alerts
+#   同款）→ dynamic_lists array = global.krai_ux_row_list + change_scope；
+#   不用「triggers 块内 every_country」（该上下文无 vanilla/KR 先例）。
+#   重建时机：L1 切换 / 排序 / 筛选 / 换锚点 / 释放（本文件 effects）+
+#   每日 scheduler + 初始 ui_init（krai_cfx.txt）。
+#
+# 语法依据（全部本 mod / vanilla / KR 实证，无凭记忆 token）：
+#   effects-in-triggers（if/set_temp_variable/临时数组）  KR
+#     germany_mitteleuopa.txt:364 agenda_button_click_enabled；
+#     官方 wiki Scripted_GUI_modding §7.1（快照 2026-09-17 版）
+#   dynamic_lists 持久全局数组 + country_scope_entry_container
+#     KR 00_alerts.txt:13（global.faction_joining_alerts）
+#   AND/OR/NOT 组合、check_variable 短式        krai_effects.txt 全文纪律
+#   add_to_variable = { global.X = 1 }          krai_scheduler.txt:30
+#   set_global_flag = { flag = X value = 1 days = 2 }
+#                                               krai_decisions.txt:348
+#   is_major                                     wiki Conditions.md:1372
+# ============================================================================
+
+scripted_gui = {
+
+	# ================================================================
+	# 悬浮图标（收起态入口；GFX_idea_ger_revive_the_kaiserreich）
+	# ================================================================
+	krai_ux_icon = {
+		context_type = player_context
+
+		window_name = "krai_ux_icon_window"
+
+		visible = {
+			check_variable = { global.krai_ui_panel_on = 0 }
+		}
+
+		ai_enabled = { always = no }
+
+		effects = {
+			krai_ux_icon_button_click = {
+				set_variable = { global.krai_ui_panel_on = 1 }
+			}
+		}
+	}
+
+	# ================================================================
+	# 主控台（900×640；L1 横条 / L2 表格 / L3 操作台）
+	# ================================================================
+	krai_ux_console = {
+		context_type = player_context
+
+		window_name = "krai_ux_console_window"
+
+		visible = {
+			check_variable = { global.krai_ui_panel_on = 1 }
+		}
+
+		ai_enabled = { always = no }
+
+		dynamic_lists = {
+			krai_ux_table_grid = {
+				array = global.krai_ux_row_list
+				change_scope = yes
+
+				country_scope_entry_container = krai_ux_table_row
+			}
+		}
+
+		triggers = {
+			# ---- L1 选中态（base = 未选中 / _on = 选中高亮）----
+			krai_ux_tab1_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 1 } } }
+			krai_ux_tab1_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 1 } }
+			krai_ux_tab2_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 2 } } }
+			krai_ux_tab2_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 2 } }
+			krai_ux_tab3_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 3 } } }
+			krai_ux_tab3_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 3 } }
+			krai_ux_tab4_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 4 } } }
+			krai_ux_tab4_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 4 } }
+			krai_ux_tab5_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 5 } } }
+			krai_ux_tab5_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 5 } }
+			krai_ux_tab6_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 6 } } }
+			krai_ux_tab6_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 6 } }
+			krai_ux_tab7_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 7 } } }
+			krai_ux_tab7_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 7 } }
+			krai_ux_tab8_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 8 } } }
+			krai_ux_tab8_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 8 } }
+			krai_ux_tab9_button_visible = { NOT = { check_variable = { global.krai_ui_selected_conflict = 9 } } }
+			krai_ux_tab9_button_on_visible = { check_variable = { global.krai_ui_selected_conflict = 9 } }
+
+			# ---- L2 列组按钮 ● 标记（开 = 显示）----
+			krai_ux_grp_land_mark_visible = { check_variable = { global.krai_ui_colgroup_land = 1 } }
+			krai_ux_grp_air_mark_visible = { check_variable = { global.krai_ui_colgroup_air = 1 } }
+			krai_ux_grp_naval_mark_visible = { check_variable = { global.krai_ui_colgroup_naval = 1 } }
+			krai_ux_grp_production_mark_visible = { check_variable = { global.krai_ui_colgroup_production = 1 } }
+			krai_ux_grp_research_mark_visible = { check_variable = { global.krai_ui_colgroup_research = 1 } }
+			krai_ux_grp_manpower_mark_visible = { check_variable = { global.krai_ui_colgroup_manpower = 1 } }
+			krai_ux_grp_cost_mark_visible = { check_variable = { global.krai_ui_colgroup_cost = 1 } }
+			krai_ux_grp_progress_mark_visible = { check_variable = { global.krai_ui_colgroup_progress = 1 } }
+
+			# ---- L2 表头显隐（列组联动；固定列 国家/阵营/方 恒显）----
+			krai_ux_head_land_visible = { check_variable = { global.krai_ui_colgroup_land = 1 } }
+			krai_ux_head_air_visible = { check_variable = { global.krai_ui_colgroup_air = 1 } }
+			krai_ux_head_naval_visible = { check_variable = { global.krai_ui_colgroup_naval = 1 } }
+			krai_ux_head_production_visible = { check_variable = { global.krai_ui_colgroup_production = 1 } }
+			krai_ux_head_research_visible = { check_variable = { global.krai_ui_colgroup_research = 1 } }
+			krai_ux_head_manpower_visible = { check_variable = { global.krai_ui_colgroup_manpower = 1 } }
+			krai_ux_head_cost_visible = { check_variable = { global.krai_ui_colgroup_cost = 1 } }
+
+			# ---- L2 行内值单元格显隐（行 scope 内求值，读全局列组开关）----
+			krai_ux_row_land_cell_visible = { check_variable = { global.krai_ui_colgroup_land = 1 } }
+			krai_ux_row_air_cell_visible = { check_variable = { global.krai_ui_colgroup_air = 1 } }
+			krai_ux_row_naval_cell_visible = { check_variable = { global.krai_ui_colgroup_naval = 1 } }
+			krai_ux_row_production_cell_visible = { check_variable = { global.krai_ui_colgroup_production = 1 } }
+			krai_ux_row_research_cell_visible = { check_variable = { global.krai_ui_colgroup_research = 1 } }
+			krai_ux_row_manpower_cell_visible = { check_variable = { global.krai_ui_colgroup_manpower = 1 } }
+			krai_ux_row_cost_cell_visible = { check_variable = { global.krai_ui_colgroup_cost = 1 } }
+
+			# ---- L2 表尾进展条（第 8 列组）----
+			krai_ux_progress_strip_visible = { check_variable = { global.krai_ui_colgroup_progress = 1 } }
+
+			# ---- L2 空表提示（行数组为空时显示；
+			#      arrayname^num = 数组元素数，vanilla
+			#      MTG_naval_treaty_scripted_gui.txt:28 同款；
+			#      wiki Data_structures.md:1121）----
+			krai_ux_empty_text_visible = { check_variable = { global.krai_ux_row_list^num = 0 } }
+
+			# ---- L3 ② 三变体子容器（按 L1 选中切换）----
+			krai_ux_l3_2wk_panel_visible = { check_variable = { global.krai_ui_selected_conflict = 1 } }
+			krai_ux_l3_named_panel_visible = {
+				OR = {
+					check_variable = { global.krai_ui_selected_conflict = 2 }
+					check_variable = { global.krai_ui_selected_conflict = 3 }
+					check_variable = { global.krai_ui_selected_conflict = 4 }
+					check_variable = { global.krai_ui_selected_conflict = 5 }
+				}
+			}
+			krai_ux_l3_slot_panel_visible = {
+				OR = {
+					check_variable = { global.krai_ui_selected_conflict = 6 }
+					check_variable = { global.krai_ui_selected_conflict = 7 }
+					check_variable = { global.krai_ui_selected_conflict = 8 }
+					check_variable = { global.krai_ui_selected_conflict = 9 }
+				}
+			}
+
+			# ---- L3 ② 2wk 阶段推进灰化（phase 1-3 可推进；与退役决议
+			#      krai_phase_advance available 同款守卫）----
+			krai_ux_w_phase_adv_button_click_enabled = {
+				check_variable = { global.krai_phase > 0 }
+				check_variable = { global.krai_phase < 4 }
+			}
+
+			# ---- L3 ① 全局组 ● 标记 ----
+			krai_ux_g_int0_mark_visible = { check_variable = { global.krai_intensity = 0 } }
+			krai_ux_g_int1_mark_visible = { check_variable = { global.krai_intensity = 1 } }
+			krai_ux_g_int2_mark_visible = { check_variable = { global.krai_intensity = 2 } }
+			krai_ux_g_scn0_mark_visible = { check_variable = { global.krai_scenario = 0 } }
+			krai_ux_g_scn1_mark_visible = { check_variable = { global.krai_scenario = 1 } }
+			krai_ux_g_scn2_mark_visible = { check_variable = { global.krai_scenario = 2 } }
+			krai_ux_g_scn3_mark_visible = { check_variable = { global.krai_scenario = 3 } }
+			krai_ux_g_force0_mark_visible = { check_variable = { global.krai_scenario_forced = 0 } }
+			krai_ux_g_force1_mark_visible = { check_variable = { global.krai_scenario_forced = 1 } }
+			krai_ux_g_force2_mark_visible = { check_variable = { global.krai_scenario_forced = 2 } }
+			krai_ux_g_weakening_mark_visible = { check_variable = { global.krai_weakening_enabled = 1 } }
+			krai_ux_g_aid_mark_visible = { check_variable = { global.krai_aid_enabled = 1 } }
+
+			# ---- L3 ② 命名冲突组 ● 标记（选中 × ending/arc）----
+			krai_ux_w_n_end1_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 2 } check_variable = { global.krai_conflict_2acw_ending = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 3 } check_variable = { global.krai_conflict_geaw_ending = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 4 } check_variable = { global.krai_conflict_cairo_pact_ending = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 5 } check_variable = { global.krai_conflict_india_unification_ending = 1 } }
+				}
+			}
+			krai_ux_w_n_end2_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 2 } check_variable = { global.krai_conflict_2acw_ending = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 3 } check_variable = { global.krai_conflict_geaw_ending = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 4 } check_variable = { global.krai_conflict_cairo_pact_ending = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 5 } check_variable = { global.krai_conflict_india_unification_ending = 2 } }
+				}
+			}
+			krai_ux_w_n_end3_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 2 } check_variable = { global.krai_conflict_2acw_ending = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 3 } check_variable = { global.krai_conflict_geaw_ending = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 4 } check_variable = { global.krai_conflict_cairo_pact_ending = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 5 } check_variable = { global.krai_conflict_india_unification_ending = 3 } }
+				}
+			}
+			krai_ux_w_n_arc1_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 2 } check_variable = { global.krai_conflict_2acw_arc = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 3 } check_variable = { global.krai_conflict_geaw_arc = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 4 } check_variable = { global.krai_conflict_cairo_pact_arc = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 5 } check_variable = { global.krai_conflict_india_unification_arc = 1 } }
+				}
+			}
+			krai_ux_w_n_arc2_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 2 } check_variable = { global.krai_conflict_2acw_arc = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 3 } check_variable = { global.krai_conflict_geaw_arc = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 4 } check_variable = { global.krai_conflict_cairo_pact_arc = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 5 } check_variable = { global.krai_conflict_india_unification_arc = 2 } }
+				}
+			}
+			krai_ux_w_n_arc3_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 2 } check_variable = { global.krai_conflict_2acw_arc = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 3 } check_variable = { global.krai_conflict_geaw_arc = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 4 } check_variable = { global.krai_conflict_cairo_pact_arc = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 5 } check_variable = { global.krai_conflict_india_unification_arc = 3 } }
+				}
+			}
+
+			# ---- L3 ② 槽位组 ● 标记（选中 × slot ending/arc）----
+			krai_ux_w_s_end1_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 6 } check_variable = { global.krai_slot1_ending = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 7 } check_variable = { global.krai_slot2_ending = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 8 } check_variable = { global.krai_slot3_ending = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 9 } check_variable = { global.krai_slot4_ending = 1 } }
+				}
+			}
+			krai_ux_w_s_end2_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 6 } check_variable = { global.krai_slot1_ending = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 7 } check_variable = { global.krai_slot2_ending = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 8 } check_variable = { global.krai_slot3_ending = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 9 } check_variable = { global.krai_slot4_ending = 2 } }
+				}
+			}
+			krai_ux_w_s_end3_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 6 } check_variable = { global.krai_slot1_ending = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 7 } check_variable = { global.krai_slot2_ending = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 8 } check_variable = { global.krai_slot3_ending = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 9 } check_variable = { global.krai_slot4_ending = 3 } }
+				}
+			}
+			krai_ux_w_s_arc1_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 6 } check_variable = { global.krai_slot1_arc = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 7 } check_variable = { global.krai_slot2_arc = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 8 } check_variable = { global.krai_slot3_arc = 1 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 9 } check_variable = { global.krai_slot4_arc = 1 } }
+				}
+			}
+			krai_ux_w_s_arc2_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 6 } check_variable = { global.krai_slot1_arc = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 7 } check_variable = { global.krai_slot2_arc = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 8 } check_variable = { global.krai_slot3_arc = 2 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 9 } check_variable = { global.krai_slot4_arc = 2 } }
+				}
+			}
+			krai_ux_w_s_arc3_mark_visible = {
+				OR = {
+					AND = { check_variable = { global.krai_ui_selected_conflict = 6 } check_variable = { global.krai_slot1_arc = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 7 } check_variable = { global.krai_slot2_arc = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 8 } check_variable = { global.krai_slot3_arc = 3 } }
+					AND = { check_variable = { global.krai_ui_selected_conflict = 9 } check_variable = { global.krai_slot4_arc = 3 } }
+				}
+			}
+
+			# ---- L3 ③ cfx 属性类 ● 标记 + 系数值文本（7 选 1）----
+			krai_ux_c_cat_land_mark_visible = { check_variable = { global.krai_ui_cfx_cat = 1 } }
+			krai_ux_c_cat_air_mark_visible = { check_variable = { global.krai_ui_cfx_cat = 2 } }
+			krai_ux_c_cat_naval_mark_visible = { check_variable = { global.krai_ui_cfx_cat = 3 } }
+			krai_ux_c_cat_production_mark_visible = { check_variable = { global.krai_ui_cfx_cat = 4 } }
+			krai_ux_c_cat_research_mark_visible = { check_variable = { global.krai_ui_cfx_cat = 5 } }
+			krai_ux_c_cat_manpower_mark_visible = { check_variable = { global.krai_ui_cfx_cat = 6 } }
+			krai_ux_c_cat_cost_mark_visible = { check_variable = { global.krai_ui_cfx_cat = 7 } }
+			krai_ux_c_coef_val_land_visible = { check_variable = { global.krai_ui_cfx_cat = 1 } }
+			krai_ux_c_coef_val_air_visible = { check_variable = { global.krai_ui_cfx_cat = 2 } }
+			krai_ux_c_coef_val_naval_visible = { check_variable = { global.krai_ui_cfx_cat = 3 } }
+			krai_ux_c_coef_val_production_visible = { check_variable = { global.krai_ui_cfx_cat = 4 } }
+			krai_ux_c_coef_val_research_visible = { check_variable = { global.krai_ui_cfx_cat = 5 } }
+			krai_ux_c_coef_val_manpower_visible = { check_variable = { global.krai_ui_cfx_cat = 6 } }
+			krai_ux_c_coef_val_cost_visible = { check_variable = { global.krai_ui_cfx_cat = 7 } }
+		}
+
+		effects = {
+			# ---- 关闭（回图标态）----
+			krai_ux_close_button_click = {
+				set_variable = { global.krai_ui_panel_on = 0 }
+			}
+
+			# ---- L1 切换（base/_on 同效；只写 UI 状态 + staging + 行数组）----
+			krai_ux_tab1_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 1 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab1_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 1 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab2_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 2 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab2_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 2 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab3_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 3 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab3_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 3 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab4_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 4 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab4_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 4 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab5_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 5 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab5_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 5 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab6_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 6 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab6_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 6 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab7_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 7 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab7_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 7 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab8_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 8 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab8_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 8 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab9_button_click = {
+				set_variable = { global.krai_ui_selected_conflict = 9 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_tab9_button_on_click = {
+				set_variable = { global.krai_ui_selected_conflict = 9 }
+				krai_cfx_load_stage = yes
+				krai_ux_rebuild_rows = yes
+			}
+
+			# ---- L2 列组开关（8 组；反馈 = 列自身显隐 + ● 标记）----
+			krai_ux_grp_land_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_colgroup_land = 1 } } set_variable = { global.krai_ui_colgroup_land = 0 } }
+				else = { set_variable = { global.krai_ui_colgroup_land = 1 } }
+			}
+			krai_ux_grp_air_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_colgroup_air = 1 } } set_variable = { global.krai_ui_colgroup_air = 0 } }
+				else = { set_variable = { global.krai_ui_colgroup_air = 1 } }
+			}
+			krai_ux_grp_naval_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_colgroup_naval = 1 } } set_variable = { global.krai_ui_colgroup_naval = 0 } }
+				else = { set_variable = { global.krai_ui_colgroup_naval = 1 } }
+			}
+			krai_ux_grp_production_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_colgroup_production = 1 } } set_variable = { global.krai_ui_colgroup_production = 0 } }
+				else = { set_variable = { global.krai_ui_colgroup_production = 1 } }
+			}
+			krai_ux_grp_research_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_colgroup_research = 1 } } set_variable = { global.krai_ui_colgroup_research = 0 } }
+				else = { set_variable = { global.krai_ui_colgroup_research = 1 } }
+			}
+			krai_ux_grp_manpower_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_colgroup_manpower = 1 } } set_variable = { global.krai_ui_colgroup_manpower = 0 } }
+				else = { set_variable = { global.krai_ui_colgroup_manpower = 1 } }
+			}
+			krai_ux_grp_cost_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_colgroup_cost = 1 } } set_variable = { global.krai_ui_colgroup_cost = 0 } }
+				else = { set_variable = { global.krai_ui_colgroup_cost = 1 } }
+			}
+			krai_ux_grp_progress_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_colgroup_progress = 1 } } set_variable = { global.krai_ui_colgroup_progress = 0 } }
+				else = { set_variable = { global.krai_ui_colgroup_progress = 1 } }
+			}
+
+			# ---- L2 排序 / 筛选（0↔1；行数组即时重建）----
+			krai_ux_sort_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_sort_mode = 1 } } set_variable = { global.krai_ui_sort_mode = 0 } }
+				else = { set_variable = { global.krai_ui_sort_mode = 1 } }
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_filter_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_country_filter = 1 } } set_variable = { global.krai_ui_country_filter = 0 } }
+				else = { set_variable = { global.krai_ui_country_filter = 1 } }
+				krai_ux_rebuild_rows = yes
+			}
+
+			# ---- L3 ① 全局 · 强度（0 轻 / 1 标准 / 2 强）----
+			krai_ux_g_int0_button_click = {
+				set_variable = { global.krai_intensity = 0 }
+				krai_set_intensity_mult = yes
+			}
+			krai_ux_g_int1_button_click = {
+				set_variable = { global.krai_intensity = 1 }
+				krai_set_intensity_mult = yes
+			}
+			krai_ux_g_int2_button_click = {
+				set_variable = { global.krai_intensity = 2 }
+				krai_set_intensity_mult = yes
+			}
+
+			# ---- L3 ① 全局 · 剧本（0 自由 / 1 黄昏 / 2 永续 / 3 赤潮）----
+			krai_ux_g_scn0_button_click = {
+				set_variable = { global.krai_scenario_next = 0 }
+				krai_set_scenario = yes
+			}
+			krai_ux_g_scn1_button_click = {
+				set_variable = { global.krai_scenario_next = 1 }
+				krai_set_scenario = yes
+			}
+			krai_ux_g_scn2_button_click = {
+				set_variable = { global.krai_scenario_next = 2 }
+				krai_set_scenario = yes
+			}
+			krai_ux_g_scn3_button_click = {
+				set_variable = { global.krai_scenario_next = 3 }
+				krai_set_scenario = yes
+			}
+
+			# ---- L3 ① 全局 · 强制结局（0 取消 / 1 帝国公约 / 2 第三国际；
+			#      Q5 玩家显式触发，与退役决议序列一致）----
+			krai_ux_g_force0_button_click = {
+				set_variable = { global.krai_scenario_forced = 0 }
+				krai_cancel_forced_ending = yes
+			}
+			krai_ux_g_force1_button_click = {
+				set_variable = { global.krai_scenario_forced = 1 }
+				krai_enforce_ending = yes
+			}
+			krai_ux_g_force2_button_click = {
+				set_variable = { global.krai_scenario_forced = 2 }
+				krai_enforce_ending = yes
+			}
+
+			# ---- L3 ① 全局 · 削弱杠杆（开关 / 闸门三档循环 / 阈值步进）----
+			krai_ux_g_weakening_button_click = {
+				if = { limit = { check_variable = { global.krai_weakening_enabled = 1 } } set_variable = { global.krai_weakening_enabled = 0 } }
+				else = { set_variable = { global.krai_weakening_enabled = 1 } }
+			}
+			krai_ux_g_gate_button_click = {
+				if = { limit = { check_variable = { global.krai_weakening_gate_days < 7.5 } } set_variable = { global.krai_weakening_gate_days = 14 } }
+				else_if = { limit = { check_variable = { global.krai_weakening_gate_days < 29 } } set_variable = { global.krai_weakening_gate_days = 30 } }
+				else = { set_variable = { global.krai_weakening_gate_days = 7 } }
+			}
+			krai_ux_g_threshold_inc_button_click = {
+				set_variable = { global.krai_weakening_threshold = { value = global.krai_weakening_threshold add = 0.05 } }
+				if = { limit = { check_variable = { global.krai_weakening_threshold > 0.50 } } set_variable = { global.krai_weakening_threshold = 0.50 } }
+				krai_set_intensity_mult = yes
+			}
+			krai_ux_g_threshold_dec_button_click = {
+				set_variable = { global.krai_weakening_threshold = { value = global.krai_weakening_threshold subtract = 0.05 } }
+				if = { limit = { check_variable = { global.krai_weakening_threshold < 0.10 } } set_variable = { global.krai_weakening_threshold = 0.10 } }
+				krai_set_intensity_mult = yes
+			}
+
+			# ---- L3 ① 全局 · 援助开关 ----
+			krai_ux_g_aid_button_click = {
+				if = { limit = { check_variable = { global.krai_aid_enabled = 1 } } set_variable = { global.krai_aid_enabled = 0 } }
+				else = { set_variable = { global.krai_aid_enabled = 1 } }
+			}
+
+			# ---- L3 ① 全局 · 11 模块间隔步进（±5 天，下限 1 由
+			#      krai_clamp_intervals 钳位，上限 360）----
+			krai_ux_g_int_phase_inc_button_click = {
+				set_variable = { global.krai_interval_phase = { value = global.krai_interval_phase add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_phase > 360 } } set_variable = { global.krai_interval_phase = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_phase_dec_button_click = {
+				set_variable = { global.krai_interval_phase = { value = global.krai_interval_phase subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_buff_inc_button_click = {
+				set_variable = { global.krai_interval_buff = { value = global.krai_interval_buff add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_buff > 360 } } set_variable = { global.krai_interval_buff = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_buff_dec_button_click = {
+				set_variable = { global.krai_interval_buff = { value = global.krai_interval_buff subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_state_mods_inc_button_click = {
+				set_variable = { global.krai_interval_state_mods = { value = global.krai_interval_state_mods add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_state_mods > 360 } } set_variable = { global.krai_interval_state_mods = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_state_mods_dec_button_click = {
+				set_variable = { global.krai_interval_state_mods = { value = global.krai_interval_state_mods subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_compensation_inc_button_click = {
+				set_variable = { global.krai_interval_compensation = { value = global.krai_interval_compensation add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_compensation > 360 } } set_variable = { global.krai_interval_compensation = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_compensation_dec_button_click = {
+				set_variable = { global.krai_interval_compensation = { value = global.krai_interval_compensation subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_weakening_inc_button_click = {
+				set_variable = { global.krai_interval_weakening = { value = global.krai_interval_weakening add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_weakening > 360 } } set_variable = { global.krai_interval_weakening = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_weakening_dec_button_click = {
+				set_variable = { global.krai_interval_weakening = { value = global.krai_interval_weakening subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_transfer_inc_button_click = {
+				set_variable = { global.krai_interval_transfer = { value = global.krai_interval_transfer add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_transfer > 360 } } set_variable = { global.krai_interval_transfer = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_transfer_dec_button_click = {
+				set_variable = { global.krai_interval_transfer = { value = global.krai_interval_transfer subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_integrity_inc_button_click = {
+				set_variable = { global.krai_interval_integrity = { value = global.krai_interval_integrity add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_integrity > 360 } } set_variable = { global.krai_interval_integrity = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_integrity_dec_button_click = {
+				set_variable = { global.krai_interval_integrity = { value = global.krai_interval_integrity subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_milaccess_inc_button_click = {
+				set_variable = { global.krai_interval_milaccess = { value = global.krai_interval_milaccess add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_milaccess > 360 } } set_variable = { global.krai_interval_milaccess = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_milaccess_dec_button_click = {
+				set_variable = { global.krai_interval_milaccess = { value = global.krai_interval_milaccess subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_aid_inc_button_click = {
+				set_variable = { global.krai_interval_aid = { value = global.krai_interval_aid add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_aid > 360 } } set_variable = { global.krai_interval_aid = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_aid_dec_button_click = {
+				set_variable = { global.krai_interval_aid = { value = global.krai_interval_aid subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_conflict_inc_button_click = {
+				set_variable = { global.krai_interval_conflict = { value = global.krai_interval_conflict add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_conflict > 360 } } set_variable = { global.krai_interval_conflict = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_conflict_dec_button_click = {
+				set_variable = { global.krai_interval_conflict = { value = global.krai_interval_conflict subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_curve_inc_button_click = {
+				set_variable = { global.krai_interval_curve = { value = global.krai_interval_curve add = 5 } }
+				if = { limit = { check_variable = { global.krai_interval_curve > 360 } } set_variable = { global.krai_interval_curve = 360 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+			krai_ux_g_int_curve_dec_button_click = {
+				set_variable = { global.krai_interval_curve = { value = global.krai_interval_curve subtract = 5 } }
+				krai_clamp_intervals = yes
+				krai_recalc_eff_intervals = yes
+			}
+
+			# ---- L3 ② 2wk · 阶段组（推进 = 退役决议 krai_phase_advance
+			#      同款序列；4 阈值步进，剧本切换会被
+			#      krai_apply_scenario_threshold_overrides 重置为基准，登记）----
+			krai_ux_w_phase_adv_button_click = {
+				if = {
+					limit = {
+						check_variable = { global.krai_phase > 0 }
+						check_variable = { global.krai_phase < 4 }
+					}
+					add_to_variable = { global.krai_phase = 1 }
+					set_global_flag = { flag = krai_phase_changed value = 1 days = 2 }
+				}
+			}
+			krai_ux_w_p12_days_inc_button_click = {
+				set_variable = { global.krai_phase12_days = { value = global.krai_phase12_days add = 30 } }
+				if = { limit = { check_variable = { global.krai_phase12_days > 360 } } set_variable = { global.krai_phase12_days = 360 } }
+			}
+			krai_ux_w_p12_days_dec_button_click = {
+				set_variable = { global.krai_phase12_days = { value = global.krai_phase12_days subtract = 30 } }
+				if = { limit = { check_variable = { global.krai_phase12_days < 60 } } set_variable = { global.krai_phase12_days = 60 } }
+			}
+			krai_ux_w_p12_sp_inc_button_click = {
+				set_variable = { global.krai_phase12_sp = { value = global.krai_phase12_sp add = 0.05 } }
+				if = { limit = { check_variable = { global.krai_phase12_sp > 0.95 } } set_variable = { global.krai_phase12_sp = 0.95 } }
+			}
+			krai_ux_w_p12_sp_dec_button_click = {
+				set_variable = { global.krai_phase12_sp = { value = global.krai_phase12_sp subtract = 0.05 } }
+				if = { limit = { check_variable = { global.krai_phase12_sp < 0.05 } } set_variable = { global.krai_phase12_sp = 0.05 } }
+			}
+			krai_ux_w_p23_sp_inc_button_click = {
+				set_variable = { global.krai_phase23_sp = { value = global.krai_phase23_sp add = 0.05 } }
+				if = { limit = { check_variable = { global.krai_phase23_sp > 0.95 } } set_variable = { global.krai_phase23_sp = 0.95 } }
+			}
+			krai_ux_w_p23_sp_dec_button_click = {
+				set_variable = { global.krai_phase23_sp = { value = global.krai_phase23_sp subtract = 0.05 } }
+				if = { limit = { check_variable = { global.krai_phase23_sp < 0.05 } } set_variable = { global.krai_phase23_sp = 0.05 } }
+			}
+			krai_ux_w_p34_sp_inc_button_click = {
+				set_variable = { global.krai_phase34_sp = { value = global.krai_phase34_sp add = 0.05 } }
+				if = { limit = { check_variable = { global.krai_phase34_sp > 0.95 } } set_variable = { global.krai_phase34_sp = 0.95 } }
+			}
+			krai_ux_w_p34_sp_dec_button_click = {
+				set_variable = { global.krai_phase34_sp = { value = global.krai_phase34_sp subtract = 0.05 } }
+				if = { limit = { check_variable = { global.krai_phase34_sp < 0.05 } } set_variable = { global.krai_phase34_sp = 0.05 } }
+			}
+
+			# ---- L3 ② 命名冲突组（sel 2-5；W 组 = 契约 §五 参数组）----
+			krai_ux_w_n_end1_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 2 } } set_variable = { global.krai_conflict_2acw_ending = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 3 } } set_variable = { global.krai_conflict_geaw_ending = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 4 } } set_variable = { global.krai_conflict_cairo_pact_ending = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 5 } } set_variable = { global.krai_conflict_india_unification_ending = 1 } }
+			}
+			krai_ux_w_n_end2_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 2 } } set_variable = { global.krai_conflict_2acw_ending = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 3 } } set_variable = { global.krai_conflict_geaw_ending = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 4 } } set_variable = { global.krai_conflict_cairo_pact_ending = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 5 } } set_variable = { global.krai_conflict_india_unification_ending = 2 } }
+			}
+			krai_ux_w_n_end3_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 2 } } set_variable = { global.krai_conflict_2acw_ending = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 3 } } set_variable = { global.krai_conflict_geaw_ending = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 4 } } set_variable = { global.krai_conflict_cairo_pact_ending = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 5 } } set_variable = { global.krai_conflict_india_unification_ending = 3 } }
+			}
+			krai_ux_w_n_arc1_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 2 } } set_variable = { global.krai_conflict_2acw_arc = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 3 } } set_variable = { global.krai_conflict_geaw_arc = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 4 } } set_variable = { global.krai_conflict_cairo_pact_arc = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 5 } } set_variable = { global.krai_conflict_india_unification_arc = 1 } }
+			}
+			krai_ux_w_n_arc2_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 2 } } set_variable = { global.krai_conflict_2acw_arc = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 3 } } set_variable = { global.krai_conflict_geaw_arc = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 4 } } set_variable = { global.krai_conflict_cairo_pact_arc = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 5 } } set_variable = { global.krai_conflict_india_unification_arc = 2 } }
+			}
+			krai_ux_w_n_arc3_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 2 } } set_variable = { global.krai_conflict_2acw_arc = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 3 } } set_variable = { global.krai_conflict_geaw_arc = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 4 } } set_variable = { global.krai_conflict_cairo_pact_arc = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 5 } } set_variable = { global.krai_conflict_india_unification_arc = 3 } }
+			}
+			krai_ux_w_n_days_inc_button_click = {
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 2 } }
+					set_variable = { global.krai_conflict_2acw_end_days = { value = global.krai_conflict_2acw_end_days add = 30 } }
+					if = { limit = { check_variable = { global.krai_conflict_2acw_end_days > 720 } } set_variable = { global.krai_conflict_2acw_end_days = 720 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 3 } }
+					set_variable = { global.krai_conflict_geaw_end_days = { value = global.krai_conflict_geaw_end_days add = 30 } }
+					if = { limit = { check_variable = { global.krai_conflict_geaw_end_days > 720 } } set_variable = { global.krai_conflict_geaw_end_days = 720 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 4 } }
+					set_variable = { global.krai_conflict_cairo_pact_end_days = { value = global.krai_conflict_cairo_pact_end_days add = 30 } }
+					if = { limit = { check_variable = { global.krai_conflict_cairo_pact_end_days > 720 } } set_variable = { global.krai_conflict_cairo_pact_end_days = 720 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 5 } }
+					set_variable = { global.krai_conflict_india_unification_end_days = { value = global.krai_conflict_india_unification_end_days add = 30 } }
+					if = { limit = { check_variable = { global.krai_conflict_india_unification_end_days > 720 } } set_variable = { global.krai_conflict_india_unification_end_days = 720 } }
+				}
+			}
+			krai_ux_w_n_days_dec_button_click = {
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 2 } }
+					set_variable = { global.krai_conflict_2acw_end_days = { value = global.krai_conflict_2acw_end_days subtract = 30 } }
+					if = { limit = { check_variable = { global.krai_conflict_2acw_end_days < 30 } } set_variable = { global.krai_conflict_2acw_end_days = 30 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 3 } }
+					set_variable = { global.krai_conflict_geaw_end_days = { value = global.krai_conflict_geaw_end_days subtract = 30 } }
+					if = { limit = { check_variable = { global.krai_conflict_geaw_end_days < 30 } } set_variable = { global.krai_conflict_geaw_end_days = 30 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 4 } }
+					set_variable = { global.krai_conflict_cairo_pact_end_days = { value = global.krai_conflict_cairo_pact_end_days subtract = 30 } }
+					if = { limit = { check_variable = { global.krai_conflict_cairo_pact_end_days < 30 } } set_variable = { global.krai_conflict_cairo_pact_end_days = 30 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 5 } }
+					set_variable = { global.krai_conflict_india_unification_end_days = { value = global.krai_conflict_india_unification_end_days subtract = 30 } }
+					if = { limit = { check_variable = { global.krai_conflict_india_unification_end_days < 30 } } set_variable = { global.krai_conflict_india_unification_end_days = 30 } }
+				}
+			}
+			krai_ux_w_n_cancel_button_click = {
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 2 } }
+					set_variable = { global.krai_conflict_2acw_ending = 0 }
+					set_variable = { global.krai_conflict_2acw_arc = 0 }
+					set_variable = { global.krai_conflict_2acw_end_days = 0 }
+					if = {
+						limit = { check_variable = { global.krai_conflict_2acw_total > 0 } }
+						set_variable = { global.krai_conflict_2acw_cancel = 1 }
+						krai_conflicts_cancel_preset = yes
+					}
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 3 } }
+					set_variable = { global.krai_conflict_geaw_ending = 0 }
+					set_variable = { global.krai_conflict_geaw_arc = 0 }
+					set_variable = { global.krai_conflict_geaw_end_days = 0 }
+					if = {
+						limit = { check_variable = { global.krai_conflict_geaw_total > 0 } }
+						set_variable = { global.krai_conflict_geaw_cancel = 1 }
+						krai_conflicts_cancel_preset = yes
+					}
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 4 } }
+					set_variable = { global.krai_conflict_cairo_pact_ending = 0 }
+					set_variable = { global.krai_conflict_cairo_pact_arc = 0 }
+					set_variable = { global.krai_conflict_cairo_pact_end_days = 0 }
+					if = {
+						limit = { check_variable = { global.krai_conflict_cairo_pact_total > 0 } }
+						set_variable = { global.krai_conflict_cairo_pact_cancel = 1 }
+						krai_conflicts_cancel_preset = yes
+					}
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 5 } }
+					set_variable = { global.krai_conflict_india_unification_ending = 0 }
+					set_variable = { global.krai_conflict_india_unification_arc = 0 }
+					set_variable = { global.krai_conflict_india_unification_end_days = 0 }
+					if = {
+						limit = { check_variable = { global.krai_conflict_india_unification_total > 0 } }
+						set_variable = { global.krai_conflict_india_unification_cancel = 1 }
+						krai_conflicts_cancel_preset = yes
+					}
+				}
+			}
+			krai_ux_w_n_apply_button_click = {
+				krai_conflict_curves_weekly = yes
+			}
+
+			# ---- L3 ② 槽位组（sel 6-9；换锚点 / 释放 / 参数 / 生效）----
+			krai_ux_w_s_cycle_button_click = {
+				krai_slot_cycle_anchor = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_w_s_release_button_click = {
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 6 } }
+					if = {
+						limit = { check_variable = { global.krai_slot1_total > 0 } }
+						set_variable = { global.krai_slot1_cancel = 1 }
+						krai_conflicts_cancel_preset = yes
+					}
+					set_variable = { global.krai_slot1_tag = 0 }
+					set_variable = { global.krai_slot1_ending = 0 }
+					set_variable = { global.krai_slot1_arc = 0 }
+					set_variable = { global.krai_slot1_duration = 0 }
+					set_variable = { global.krai_slot1_player_set = 0 }
+					set_variable = { global.krai_slot1_cancel = 0 }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 7 } }
+					if = {
+						limit = { check_variable = { global.krai_slot2_total > 0 } }
+						set_variable = { global.krai_slot2_cancel = 1 }
+						krai_conflicts_cancel_preset = yes
+					}
+					set_variable = { global.krai_slot2_tag = 0 }
+					set_variable = { global.krai_slot2_ending = 0 }
+					set_variable = { global.krai_slot2_arc = 0 }
+					set_variable = { global.krai_slot2_duration = 0 }
+					set_variable = { global.krai_slot2_player_set = 0 }
+					set_variable = { global.krai_slot2_cancel = 0 }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 8 } }
+					if = {
+						limit = { check_variable = { global.krai_slot3_total > 0 } }
+						set_variable = { global.krai_slot3_cancel = 1 }
+						krai_conflicts_cancel_preset = yes
+					}
+					set_variable = { global.krai_slot3_tag = 0 }
+					set_variable = { global.krai_slot3_ending = 0 }
+					set_variable = { global.krai_slot3_arc = 0 }
+					set_variable = { global.krai_slot3_duration = 0 }
+					set_variable = { global.krai_slot3_player_set = 0 }
+					set_variable = { global.krai_slot3_cancel = 0 }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 9 } }
+					if = {
+						limit = { check_variable = { global.krai_slot4_total > 0 } }
+						set_variable = { global.krai_slot4_cancel = 1 }
+						krai_conflicts_cancel_preset = yes
+					}
+					set_variable = { global.krai_slot4_tag = 0 }
+					set_variable = { global.krai_slot4_ending = 0 }
+					set_variable = { global.krai_slot4_arc = 0 }
+					set_variable = { global.krai_slot4_duration = 0 }
+					set_variable = { global.krai_slot4_player_set = 0 }
+					set_variable = { global.krai_slot4_cancel = 0 }
+				}
+				krai_cfx_apply_slots = yes
+				krai_ux_rebuild_rows = yes
+			}
+			krai_ux_w_s_end1_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_ending = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_ending = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_ending = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_ending = 1 } }
+			}
+			krai_ux_w_s_end2_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_ending = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_ending = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_ending = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_ending = 2 } }
+			}
+			krai_ux_w_s_end3_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_ending = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_ending = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_ending = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_ending = 3 } }
+			}
+			krai_ux_w_s_arc1_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_arc = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_arc = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_arc = 1 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_arc = 1 } }
+			}
+			krai_ux_w_s_arc2_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_arc = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_arc = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_arc = 2 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_arc = 2 } }
+			}
+			krai_ux_w_s_arc3_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_arc = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_arc = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_arc = 3 } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_arc = 3 } }
+			}
+			krai_ux_w_s_dur6_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_duration = { value = global.krai_slot1_duration add = 6 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_duration = { value = global.krai_slot2_duration add = 6 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_duration = { value = global.krai_slot3_duration add = 6 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_duration = { value = global.krai_slot4_duration add = 6 } } }
+			}
+			krai_ux_w_s_dur12_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_duration = { value = global.krai_slot1_duration add = 12 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_duration = { value = global.krai_slot2_duration add = 12 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_duration = { value = global.krai_slot3_duration add = 12 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_duration = { value = global.krai_slot4_duration add = 12 } } }
+			}
+			krai_ux_w_s_dur18_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_duration = { value = global.krai_slot1_duration add = 18 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_duration = { value = global.krai_slot2_duration add = 18 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_duration = { value = global.krai_slot3_duration add = 18 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_duration = { value = global.krai_slot4_duration add = 18 } } }
+			}
+			krai_ux_w_s_dur24_button_click = {
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 6 } } set_variable = { global.krai_slot1_duration = { value = global.krai_slot1_duration add = 24 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 7 } } set_variable = { global.krai_slot2_duration = { value = global.krai_slot2_duration add = 24 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 8 } } set_variable = { global.krai_slot3_duration = { value = global.krai_slot3_duration add = 24 } } }
+				if = { limit = { check_variable = { global.krai_ui_selected_conflict = 9 } } set_variable = { global.krai_slot4_duration = { value = global.krai_slot4_duration add = 24 } } }
+			}
+			krai_ux_w_s_apply_button_click = {
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 6 } }
+					set_variable = { global.krai_slot1_player_set = 1 }
+					krai_conflict_curves_weekly = yes
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 7 } }
+					set_variable = { global.krai_slot2_player_set = 1 }
+					krai_conflict_curves_weekly = yes
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 8 } }
+					set_variable = { global.krai_slot3_player_set = 1 }
+					krai_conflict_curves_weekly = yes
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_selected_conflict = 9 } }
+					set_variable = { global.krai_slot4_player_set = 1 }
+					krai_conflict_curves_weekly = yes
+				}
+			}
+
+			# ---- L3 ③ cfx · 属性类选择（7 类）----
+			krai_ux_c_cat_land_button_click = { set_variable = { global.krai_ui_cfx_cat = 1 } }
+			krai_ux_c_cat_air_button_click = { set_variable = { global.krai_ui_cfx_cat = 2 } }
+			krai_ux_c_cat_naval_button_click = { set_variable = { global.krai_ui_cfx_cat = 3 } }
+			krai_ux_c_cat_production_button_click = { set_variable = { global.krai_ui_cfx_cat = 4 } }
+			krai_ux_c_cat_research_button_click = { set_variable = { global.krai_ui_cfx_cat = 5 } }
+			krai_ux_c_cat_manpower_button_click = { set_variable = { global.krai_ui_cfx_cat = 6 } }
+			krai_ux_c_cat_cost_button_click = { set_variable = { global.krai_ui_cfx_cat = 7 } }
+
+			# ---- L3 ③ cfx · 系数 / 跳变步进（staging；±0.1，域 0.1-3.0）----
+			krai_ux_c_coef_inc_button_click = {
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 1 } }
+					set_variable = { global.krai_cfx_stage_land = { value = global.krai_cfx_stage_land add = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_land > 3.0 } } set_variable = { global.krai_cfx_stage_land = 3.0 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 2 } }
+					set_variable = { global.krai_cfx_stage_air = { value = global.krai_cfx_stage_air add = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_air > 3.0 } } set_variable = { global.krai_cfx_stage_air = 3.0 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 3 } }
+					set_variable = { global.krai_cfx_stage_naval = { value = global.krai_cfx_stage_naval add = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_naval > 3.0 } } set_variable = { global.krai_cfx_stage_naval = 3.0 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 4 } }
+					set_variable = { global.krai_cfx_stage_production = { value = global.krai_cfx_stage_production add = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_production > 3.0 } } set_variable = { global.krai_cfx_stage_production = 3.0 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 5 } }
+					set_variable = { global.krai_cfx_stage_research = { value = global.krai_cfx_stage_research add = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_research > 3.0 } } set_variable = { global.krai_cfx_stage_research = 3.0 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 6 } }
+					set_variable = { global.krai_cfx_stage_manpower = { value = global.krai_cfx_stage_manpower add = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_manpower > 3.0 } } set_variable = { global.krai_cfx_stage_manpower = 3.0 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 7 } }
+					set_variable = { global.krai_cfx_stage_cost = { value = global.krai_cfx_stage_cost add = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_cost > 3.0 } } set_variable = { global.krai_cfx_stage_cost = 3.0 } }
+				}
+			}
+			krai_ux_c_coef_dec_button_click = {
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 1 } }
+					set_variable = { global.krai_cfx_stage_land = { value = global.krai_cfx_stage_land subtract = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_land < 0.1 } } set_variable = { global.krai_cfx_stage_land = 0.1 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 2 } }
+					set_variable = { global.krai_cfx_stage_air = { value = global.krai_cfx_stage_air subtract = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_air < 0.1 } } set_variable = { global.krai_cfx_stage_air = 0.1 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 3 } }
+					set_variable = { global.krai_cfx_stage_naval = { value = global.krai_cfx_stage_naval subtract = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_naval < 0.1 } } set_variable = { global.krai_cfx_stage_naval = 0.1 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 4 } }
+					set_variable = { global.krai_cfx_stage_production = { value = global.krai_cfx_stage_production subtract = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_production < 0.1 } } set_variable = { global.krai_cfx_stage_production = 0.1 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 5 } }
+					set_variable = { global.krai_cfx_stage_research = { value = global.krai_cfx_stage_research subtract = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_research < 0.1 } } set_variable = { global.krai_cfx_stage_research = 0.1 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 6 } }
+					set_variable = { global.krai_cfx_stage_manpower = { value = global.krai_cfx_stage_manpower subtract = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_manpower < 0.1 } } set_variable = { global.krai_cfx_stage_manpower = 0.1 } }
+				}
+				if = {
+					limit = { check_variable = { global.krai_ui_cfx_cat = 7 } }
+					set_variable = { global.krai_cfx_stage_cost = { value = global.krai_cfx_stage_cost subtract = 0.1 } }
+					if = { limit = { check_variable = { global.krai_cfx_stage_cost < 0.1 } } set_variable = { global.krai_cfx_stage_cost = 0.1 } }
+				}
+			}
+			krai_ux_c_jump_inc_button_click = {
+				set_variable = { global.krai_cfx_stage_jump = { value = global.krai_cfx_stage_jump add = 0.1 } }
+				if = { limit = { check_variable = { global.krai_cfx_stage_jump > 3.0 } } set_variable = { global.krai_cfx_stage_jump = 3.0 } }
+			}
+			krai_ux_c_jump_dec_button_click = {
+				set_variable = { global.krai_cfx_stage_jump = { value = global.krai_cfx_stage_jump subtract = 0.1 } }
+				if = { limit = { check_variable = { global.krai_cfx_stage_jump < 0.1 } } set_variable = { global.krai_cfx_stage_jump = 0.1 } }
+			}
+
+			# ---- L3 ③ cfx · 载入 / 应用（staging ↔ 目标变量）----
+			krai_ux_c_load_button_click = {
+				krai_cfx_load_stage = yes
+			}
+			krai_ux_c_apply_button_click = {
+				krai_cfx_apply_stage = yes
+			}
+
+			# ---- L3 ④ 动作（手动重置 / 立即重算；帮助 = tooltip）----
+			krai_ux_a_reset_button_click = {
+				krai_manual_reset = yes
+			}
+			krai_ux_a_recalc_button_click = {
+				krai_on_intervention = yes
+			}
+		}
+	}
+}

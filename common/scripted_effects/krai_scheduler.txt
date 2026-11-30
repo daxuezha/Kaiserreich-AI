@@ -1,0 +1,151 @@
+# KRAI 2WK Narrative AI - Daily Scheduler（调度器效果；I7 拥有本文件）
+# ============================================================================
+# 宿主 = on_daily_GER（krai_on_actions.txt 唯一接线；全 mod 唯一定义一次，
+# I6a 报告开放问题 2 的要求）。八步链按 I6a 报告「I7 接线契约」+
+# ch05 §2.3 骨架顺序：
+#   0 阶段机 → 1 阶段切换闸门 → 2 buff → 3 州级 → 4 补偿
+#   → 5 削弱杠杆 → 6 紧急转移 → 7 一致性校验
+#   → 8 phase1_days 递增 → 9 间隔下限钳位
+# 模块 5（ch06 §2 削弱闸门）/ 6（ch11 §8 装备级紧急转移）实现方 =
+# common/scripted_effects/krai_levers.txt（I6d 补齐，Q8：一期仅装备级）。
+# 调用效果全部为 I6a（krai_effects.txt）/ I6d（krai_levers.txt）已交付，
+# 除第 7 步 krai_daily_integrity_check（I13/ch15 §3.3，待 I14 交叉验证）。
+# I6d 注：本文件新增的步骤 5/6 比较用 NOT { < } 包裹（check_variable
+# 短式仅 = / > / <，krai_effects.txt D2 裁决）。
+# I14 修复（P0-1，报告_I6d.md 遗留「8 处 >=」实核 5 处功能代码，其余为
+# 注释提及）：步骤 0/2/3/4/7 的 >= 内联比较全部改为 NOT { < } 包裹，
+# 与步骤 5/6 及 I6a D2 纪律统一（报告_I14.md P0-1）。
+# I24 接线（R3 收尾，04_R3裁决记录 §四）：步骤 10~13 新增——军通月扫 /
+# 装备支援月扫 / 冲突月扫（均 30 天）+ 冲突周曲线（7 天），实现方 =
+# krai_milaccess.txt（I20）/ krai_aid.txt（I21）/ krai_conflicts.txt（I22）；
+# I22 原 on_actions_r3 on_daily_GER 双计数器已收编为步骤 12/13（同日幂等）。
+# ============================================================================
+
+krai_daily_scheduler = {
+	# ---- R6-W2D 补：UI/cfx 幂等初始化兜底（krai_cfx.txt krai_ui_init；
+	#      on_startup 不触发旧档读入，此处双挂；幂等旗标近零开销）----
+	krai_ui_init = yes
+	# ---- R6-W2D 补：L2 行数组每日重建（krai_cfx.txt 07；成员新鲜度，
+	#      控件点击时的即时重建见 krai_scripted_gui.txt）----
+	krai_ux_rebuild_rows = yes
+	# ---- I14 补（P0-2）：自然日序号递增（每自然日至多推进 1 级的互斥
+	#      基准；守卫见 krai_effects.txt 05 krai_check_phase_transition）----
+	add_to_variable = { global.krai_day_seq = 1 }
+	# ---- 0) 阶段机（间隔 krai_interval_phase，默认 1 天）----
+	add_to_variable = { global.krai_counter_phase = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_phase < global.krai_eff_interval_phase } } }
+		set_variable = { global.krai_counter_phase = 0 }
+		krai_check_phase_transition = yes
+	}
+
+	# ---- 1) 阶段切换 → 立即全量刷新（一次性闸门；须在模块 2-4 之前，
+	#      避免切换日模块重复执行；三计数器清零后由模块重新起算）----
+	if = {
+		limit = { has_global_flag = krai_phase_changed }
+		clr_global_flag = krai_phase_changed
+		set_variable = { global.krai_counter_buff = 0 }
+		set_variable = { global.krai_counter_state_mods = 0 }
+		set_variable = { global.krai_counter_compensation = 0 }
+		krai_refresh_all = yes
+		krai_recalc_eff_intervals = yes
+	}
+
+	# ---- 2) buff 全量刷新（间隔 krai_interval_buff，默认 90 天）----
+	add_to_variable = { global.krai_counter_buff = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_buff < global.krai_eff_interval_buff } } }
+		set_variable = { global.krai_counter_buff = 0 }
+		krai_refresh_buffs = yes
+	}
+
+	# ---- 3) 州级修正重建（间隔 krai_interval_state_mods，默认 90 天）----
+	add_to_variable = { global.krai_counter_state_mods = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_state_mods < global.krai_eff_interval_state_mods } } }
+		set_variable = { global.krai_counter_state_mods = 0 }
+		krai_rebuild_state_mods = yes
+	}
+
+	# ---- 4) 自动补偿（间隔 krai_interval_compensation，默认 7 天）----
+	add_to_variable = { global.krai_counter_compensation = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_compensation < global.krai_eff_interval_compensation } } }
+		set_variable = { global.krai_counter_compensation = 0 }
+		krai_run_auto_compensation = yes
+	}
+
+	# ---- 5) 削弱杠杆评估（间隔 krai_interval_weakening，默认 1 天；
+	#      效果 = krai_levers.txt 01，ch06 §2「持续超标 N 天」闸门）----
+	add_to_variable = { global.krai_counter_weakening = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_weakening < global.krai_eff_interval_weakening } } }
+		set_variable = { global.krai_counter_weakening = 0 }
+		krai_evaluate_weakening = yes
+	}
+
+	# ---- 6) 紧急转移检查（间隔 krai_interval_transfer，默认 1 天；
+	#      效果 = krai_levers.txt 03，ch11 §8 95%/99% 装备级转移）----
+	add_to_variable = { global.krai_counter_transfer = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_transfer < global.krai_eff_interval_transfer } } }
+		set_variable = { global.krai_counter_transfer = 0 }
+		krai_check_emergency_transfer = yes
+	}
+
+	# ---- 7) 一致性校验（间隔 krai_interval_integrity，默认 1 天；
+	#      效果 = krai_daily_integrity_check，I13/ch15 §3.3，待 I14 交叉验证）----
+	add_to_variable = { global.krai_counter_integrity = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_integrity < global.krai_eff_interval_integrity } } }
+		set_variable = { global.krai_counter_integrity = 0 }
+		krai_daily_integrity_check = yes
+	}
+
+	# ---- 8) 阶段 1 天数计数（ch07 §2.3 的 1→2 时长门槛；I7 拥有递增）----
+	if = {
+		limit = { check_variable = { global.krai_phase = 1 } }
+		add_to_variable = { global.krai_phase1_days = 1 }
+	}
+
+	# ---- 9) 间隔下限保护（任何 krai_interval_* < 1 一律钳为 1；I6a #04）----
+	krai_clamp_intervals = yes
+
+	# ---- 10) 军通月度扫撞兜底（间隔 krai_eff_interval_milaccess，默认 30 天；
+	#      效果 = krai_milaccess.txt 04，ch16 §2.3；I20 交付，I24 接线）----
+	add_to_variable = { global.krai_counter_milaccess = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_milaccess < global.krai_eff_interval_milaccess } } }
+		set_variable = { global.krai_counter_milaccess = 0 }
+		krai_milaccess_monthly_scan = yes
+	}
+
+	# ---- 11) 装备支援月度扫撞（间隔 krai_interval_aid，默认 30 天；
+	#      效果 = krai_aid.txt 01，ch16 §3/§4 + §6；I21 交付，I24 接线）----
+	add_to_variable = { global.krai_counter_aid = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_aid < global.krai_interval_aid } } }
+		set_variable = { global.krai_counter_aid = 0 }
+		krai_aid_monthly_scan = yes
+	}
+
+	# ---- 12) 冲突月扫（间隔 krai_interval_conflict，默认 30 天；
+	#      效果 = krai_conflicts.txt 04，ch11 §16.3 兜底；I22 交付，I24 接线
+	#      （原 on_actions_r3 on_daily_GER 计数器收编至此，同日幂等）----
+	add_to_variable = { global.krai_counter_conflict = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_conflict < global.krai_interval_conflict } } }
+		set_variable = { global.krai_counter_conflict = 0 }
+		krai_conflicts_monthly_scan = yes
+	}
+
+	# ---- 13) 冲突周曲线 tick（间隔 krai_interval_curve，默认 7 天；
+	#      效果 = krai_conflicts.txt 05，ch11 §17；I22 交付，I24 接线
+	#      （兼 I23「立即重算」幂等入口，双调用无害）----
+	add_to_variable = { global.krai_counter_curve = 1 }
+	if = {
+		limit = { NOT = { check_variable = { global.krai_counter_curve < global.krai_interval_curve } } }
+		set_variable = { global.krai_counter_curve = 0 }
+		krai_conflict_curves_weekly = yes
+	}
+}

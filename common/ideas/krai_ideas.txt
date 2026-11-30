@@ -1,0 +1,97 @@
+# ============================================================================
+# KRAI · 国家精神（idea）定义 —— I5（ch09 §3 任务表第 5 项）
+# ----------------------------------------------------------------------------
+# 槽位：全部为常规 ideas 槽「country」
+#   · KR common/idea_tags/00_idea.txt:16 已注册该槽（type = national_spirit），
+#     KR 因 replace_path="common/idea_tags" 全量接管槽注册，故槽名以 KR 为准；
+#   · v2.8 事实修复 #6（裁决记录 §3）：玩家可见 idea 禁用 hidden_ideas，
+#     一律常规槽（KR common/ideas/03 India ideas.txt:4 的 india_reconstruction_1
+#     即「country 槽 + allowed = { always = no } + 脚本 add_ideas」实证写法）。
+#
+# 【对外契约 —— I6 施加/移除链、I8 决议按此引用，严禁改名】
+#   idea 全名              | 槽      | 数值 | 生命周期
+#   -----------------------+---------+------+-------------------------------
+#   krai_idea_total_war    | country | 静态 | 长期国策「总体战」（ch03 §5.1）
+#                         |         |      | · add：I6 战时施加链
+#                         |         |      | · remove：cancel（has_war = no）
+#                         |         |      |   自动 + krai_clear_country_
+#                         |         |      |   modifiers 兜底（ch09 §2.5）
+#   krai_idea_paris_fallen | country | 静态 | 特殊事件「巴黎陷落」（ch08 §2.4，
+#                         |         |      | 施加对象 FRA）
+#                         |         |      | · add：I6 按 ch08 §2.4 条件
+#                         |         |      |   （phase >= 2 且州 16 被 GER 控制）
+#                         |         |      | · remove：cancel（巴黎光复或战争
+#                         |         |      |   结束）+ 清理链兜底
+#   krai_idea_phase_2      | country | 无   | 阶段标记「绞肉机」（ch03 §5，
+#                         |         |      | 纯标记，不带 modifier 块）
+#                         |         |      | · add：I6 阶段切换链（进入 phase 2）
+#                         |         |      | · remove：cancel（阶段离开 2）联动
+#
+# 数值口径：均为标准强度（强度乘数 1.0）下的静态基准值 —— 变量插值路线属
+# dynamic_modifier（裁决 Q1）；idea 的职责就是「玩家可读的静态可见层」。
+# 本地化（I12 对接）：loc 键与 idea 同名（krai_idea_total_war / ..._desc 等）。
+# ============================================================================
+
+ideas = {
+	country = {
+
+		# —— 长期国策 · 总体战（ch03 §5.1 模板；战争期间常驻，玩家可见的总动员状态）——
+		krai_idea_total_war = {
+			allowed = { always = no }            # 不进玩家可选池，只能脚本 add_ideas
+			allowed_civil_war = { always = yes } # 内战分裂后保留
+			removal_cost = -1                    # 不可手动移除
+			picture = generic_war_preparation    # KR interface/ideas.gfx（sprite GFX_idea_generic_war_preparation，已确认存在）
+
+			modifier = {
+				industrial_capacity_factory = 0.08
+				consumer_goods_factor = 0.10
+				war_support_factor = 0.05
+			}
+
+			# 战争结束自动移除（ch03 §5.1 原文）
+			cancel = { has_war = no }
+		}
+
+		# —— 特殊事件 · 巴黎陷落（ch08 §2.4；KR 叙事：首都丢了反而更激进）——
+		# 红线 D.1：不含任何 surrender 类修正；自动投降判定零介入（ch08 §2.4 红线提醒）。
+		krai_idea_paris_fallen = {
+			allowed = { always = no }
+			allowed_civil_war = { always = yes }
+			removal_cost = -1
+			picture = generic_destruction        # KR interface/kaiserreich/ideas.gfx（KR 03 India ideas.txt 同款用法）
+
+			modifier = {
+				war_support_factor = 0.15        # 反而激起抵抗（ch08 §2.4 设计意图）
+				stability_factor = -0.15
+				army_core_defence_factor = 0.10
+				conscription_factor = 0.10
+			}
+
+			# 特殊事件配 cancel 自动消失（ch03 §5 类型表）：
+			# 州 16 = Île de France（KR history/states「16 - Ile de France.txt」实证）；
+			# 巴黎不再被 GER 控制（光复）或战争结束（防和约后残留）即移除。
+			cancel = {
+				OR = {
+					NOT = { 16 = { is_controlled_by = GER } }
+					has_war = no
+				}
+			}
+		}
+
+		# —— 阶段标记 · phase 2「绞肉机」（ch03 §5：UI 提示 + cancel 联动）——
+		# 纯标记，不带 modifier 块（合法性实证：KR 00 Submod trigger ideas.txt 的
+		# 14 个纯标记 idea 均无 modifier 块）。阶段切换时由 I6 增删。
+		krai_idea_phase_2 = {
+			allowed = { always = no }
+			allowed_civil_war = { always = yes }
+			removal_cost = -1
+			picture = generic_infantry_bonus     # KR interface/ideas.gfx（KR 00 Generic ideas.txt 的 has_scripted_peace 同款用法）
+
+			# cancel 联动：阶段离开 2（含手动重置归零）时自动消失；
+			# check_variable 等值短写法已实证（KR SER decisions: global.X = N 形态）。
+			cancel = {
+				NOT = { check_variable = { global.krai_phase = 2 } }
+			}
+		}
+	}
+}

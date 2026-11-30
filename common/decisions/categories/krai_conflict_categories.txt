@@ -1,0 +1,9 @@
+# KRAI 2WK Narrative AI - Conflict Management Category（退役壳；R6-W2D 2026-11-30）
+# ============================================================================
+# R6-W2D UX 重构：常驻决议归零（KRAI_UX整改方案_v20.md S2；验收「常驻决议
+# 数 = 0」）。原分类 krai_conflict_category 移除——决议本体已退役
+# （common/decisions/krai_conflict_decisions.txt 同为壳），冲突管理入口
+# = 控制台 L1 槽位 tab（6-9）+ L3 ② 槽位面板。
+# 对应 loc key（KRAI_CONFLICT_CATEGORY）已随 R6 loc 清理删除。
+# 本文件保留为注释空壳（不删除）：维持 check.py S7 文件名前缀契约。
+# ============================================================================

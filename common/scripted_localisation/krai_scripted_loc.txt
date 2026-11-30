@@ -1,0 +1,821 @@
+# KRAI 2WK Narrative AI - 面板动态文本（krai_scripted_loc.txt；I10 拥有本文件）
+# ============================================================================
+# 任务：I10（ch09 §3 第 10 项）。为 I9 战争态势面板提供 defined_text 动态文本
+#       （面板 = common/scripted_guis/krai_war_status_gui.txt +
+#        interface/krai_war_status.gui）。
+#
+# 契约（R2-2 只读裁决）：
+#   - 本文件全部 trigger 只读全局变量（check_variable），零 set_variable、
+#     零效果写入；不新建任何变量体系。
+#   - 面板显示的全部变量（krai_scenario / krai_phase / krai_intensity /
+#     krai_intensity_mult / krai_scenario_forced / krai_score_ger|int|ent|rus /
+#     krai_eff_interval_buff / krai_panel_on）均由效果链（krai_effects.txt /
+#     krai_scenarios.txt）或决议控制台（krai_decisions.txt）写入，写入方
+#     清单见 _agent_buffer/impl/报告_I9I10.md ③（只读契约验证）。
+#   - Q23 裁决：decision 的 desc 不支持动态 loc —— 本文件只服务 scripted_gui
+#     面板，禁止被决议 desc 引用（I8 决议已全部使用静态 loc key）。
+#   - 命名纪律：defined_text 名一律 KRAI_Get* 前缀；loc key 一律
+#     KRAI_PANEL_* / KRAI_PHASE_* 前缀，与 I8 报告的 KRAI_DECISION_* 126 key
+#     体系不冲突。KRAI_SCENARIO_FREE/_DEFAULT/_GERWIN/_INTWIN 与
+#     KRAI_INTENSITY_LIGHT/_NORMAL/_HEAVY 为 I8 报告②-C 的共享值名 key
+#     复用（本文件不重复定义，由 I12 统一生成 .yml）。
+#
+# 语法依据（官方文档/实例实查，2026-11-28）：
+#   - defined_text / text / trigger / localization_key 结构、首条匹配生效、
+#     无条件项兜底放最后：vanilla common/scripted_localisation/
+#     00_scripted_localisation.txt（GetKdfWagenName 等）。
+#   - trigger 内 check_variable = { global.* }：vanilla
+#     WUW_GER_scripted_loc.txt；bare > 比较与 krai_effects.txt 1384 行
+#     （check_variable = { global.krai_score_ger > -0.5 }）同款。
+#   - loc 内 [?global.var|%] 数值内插与 [KRAI_Get*] 内联 defined_text 调用：
+#     KR localisation/english（UPC 民主热忱 |%、党派联盟 [GetCoalitionStability]）。
+# ============================================================================
+
+# ---- 剧本名（读 global.krai_scenario，0-3；I8 共享值名 key 复用） ----
+defined_text = {
+	name = KRAI_GetScenarioName
+	text = {
+		trigger = {
+			check_variable = { global.krai_scenario = 0 }
+		}
+		localization_key = KRAI_SCENARIO_FREE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_scenario = 1 }
+		}
+		localization_key = KRAI_SCENARIO_DEFAULT
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_scenario = 2 }
+		}
+		localization_key = KRAI_SCENARIO_GERWIN
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_scenario = 3 }
+		}
+		localization_key = KRAI_SCENARIO_INTWIN
+	}
+	text = {
+		localization_key = KRAI_SCENARIO_DEFAULT
+	}
+}
+
+# ---- 阶段名（读 global.krai_phase，0-5 全局单值；ch07 §2 阶段表） ----
+defined_text = {
+	name = KRAI_GetPhaseName
+	text = {
+		trigger = {
+			check_variable = { global.krai_phase = 0 }
+		}
+		localization_key = KRAI_PHASE_0
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_phase = 1 }
+		}
+		localization_key = KRAI_PHASE_1
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_phase = 2 }
+		}
+		localization_key = KRAI_PHASE_2
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_phase = 3 }
+		}
+		localization_key = KRAI_PHASE_3
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_phase = 4 }
+		}
+		localization_key = KRAI_PHASE_4
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_phase = 5 }
+		}
+		localization_key = KRAI_PHASE_5
+	}
+	text = {
+		localization_key = KRAI_PANEL_PHASE_UNKNOWN
+	}
+}
+
+# ---- 强度名（读 global.krai_intensity，0/1/2 枚举；I8 共享值名 key 复用；
+#      乘数 krai_intensity_mult 由面板另经 KRAI_PANEL_INTENSITY_DISPLAY 内插显示） ----
+defined_text = {
+	name = KRAI_GetIntensityName
+	text = {
+		trigger = {
+			check_variable = { global.krai_intensity = 0 }
+		}
+		localization_key = KRAI_INTENSITY_LIGHT
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_intensity = 2 }
+		}
+		localization_key = KRAI_INTENSITY_HEAVY
+	}
+	text = {
+		localization_key = KRAI_INTENSITY_NORMAL
+	}
+}
+
+# ---- 强制结局方向（读 global.krai_scenario_forced，0 无 / 1 帝国公约 / 2 第三国际；
+#      编码对齐 I6b 报告②-B krai_scn_favored） ----
+defined_text = {
+	name = KRAI_GetForcedName
+	text = {
+		trigger = {
+			check_variable = { global.krai_scenario_forced = 1 }
+		}
+		localization_key = KRAI_PANEL_FORCED_GER
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_scenario_forced = 2 }
+		}
+		localization_key = KRAI_PANEL_FORCED_INT
+	}
+	text = {
+		localization_key = KRAI_PANEL_FORCED_NONE
+	}
+}
+
+# ---- 阵营态势（读 global.krai_score_<阵营>，= 控制州/拥有州，-1 = 阵营无成员；
+#      写入方 = krai_effects.txt krai_run_auto_compensation，默认每 7 天更新） ----
+
+defined_text = {
+	name = KRAI_GetScoreGer
+	text = {
+		trigger = {
+			check_variable = { global.krai_score_ger > -0.5 }
+		}
+		localization_key = KRAI_PANEL_SCORE_GER
+	}
+	text = {
+		localization_key = KRAI_PANEL_SCORE_INACTIVE
+	}
+}
+
+defined_text = {
+	name = KRAI_GetScoreInt
+	text = {
+		trigger = {
+			check_variable = { global.krai_score_int > -0.5 }
+		}
+		localization_key = KRAI_PANEL_SCORE_INT
+	}
+	text = {
+		localization_key = KRAI_PANEL_SCORE_INACTIVE
+	}
+}
+
+defined_text = {
+	name = KRAI_GetScoreEnt
+	text = {
+		trigger = {
+			check_variable = { global.krai_score_ent > -0.5 }
+		}
+		localization_key = KRAI_PANEL_SCORE_ENT
+	}
+	text = {
+		localization_key = KRAI_PANEL_SCORE_INACTIVE
+	}
+}
+
+defined_text = {
+	name = KRAI_GetScoreRus
+	text = {
+		trigger = {
+			check_variable = { global.krai_score_rus > -0.5 }
+		}
+		localization_key = KRAI_PANEL_SCORE_RUS
+	}
+	text = {
+		localization_key = KRAI_PANEL_SCORE_INACTIVE
+	}
+}
+
+# ============================================================================
+# R6-W2D UX 控制台追加（KRAI_UX整改方案_v20.md；以下 defined_text 服务
+# common/scripted_guis/krai_scripted_gui.txt + interface/krai_war_status.gui）
+# 作用域说明：KRAI_GetRowSide / KRAI_GetCell* 在 L2 行容器内求值
+# （country_scope_entry_container + change_scope，行内 THIS = 行国家，
+# 与退役文件 krai_conflict_monitor_loc.txt 同款实证模式）；
+# 其余在面板（player_context）求值。trigger 内 set_temp_variable
+# 临时算术 = 退役 CM 文件同款（gdp_display_units 例）。
+# ============================================================================
+
+# ---- L2 排序模式名 ----
+defined_text = {
+	name = KRAI_GetSortMode
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_sort_mode = 1 }
+		}
+		localization_key = KRAI_UX_SORT_MAJOR
+	}
+	text = {
+		localization_key = KRAI_UX_SORT_AB
+	}
+}
+
+# ---- L2 筛选模式名 ----
+defined_text = {
+	name = KRAI_GetFilterMode
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_country_filter = 1 }
+		}
+		localization_key = KRAI_UX_FILTER_MAJOR
+	}
+	text = {
+		localization_key = KRAI_UX_FILTER_ALL
+	}
+}
+
+# ---- L2 行侧别（A/B；行内 THIS = 行国家；兜底 = 未知） ----
+defined_text = {
+	name = KRAI_GetRowSide
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 1 }
+			krai_is_ger_bloc = yes
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 1 }
+			krai_is_int_bloc = yes
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 2 }
+			original_tag = USA
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 2 }
+			has_war_with = USA
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 3 }
+			OR = {
+				original_tag = JAP
+				original_tag = FNG
+			}
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 3 }
+			OR = {
+				original_tag = CHI
+				original_tag = QIE
+				original_tag = LEP
+				original_tag = GEA
+			}
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 4 }
+			original_tag = TUR
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 4 }
+			OR = {
+				original_tag = EGY
+				original_tag = SAU
+			}
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 5 }
+			original_tag = HIN
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 5 }
+			OR = {
+				original_tag = PRF
+				original_tag = RAJ
+			}
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 6 }
+			check_variable = { global.krai_slot1_tag = THIS }
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 6 }
+			has_war_with = var:global.krai_slot1_tag
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 7 }
+			check_variable = { global.krai_slot2_tag = THIS }
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 7 }
+			has_war_with = var:global.krai_slot2_tag
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 8 }
+			check_variable = { global.krai_slot3_tag = THIS }
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 8 }
+			has_war_with = var:global.krai_slot3_tag
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 9 }
+			check_variable = { global.krai_slot4_tag = THIS }
+		}
+		localization_key = KRAI_UX_SIDE_A
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 9 }
+			has_war_with = var:global.krai_slot4_tag
+		}
+		localization_key = KRAI_UX_SIDE_B
+	}
+	text = {
+		localization_key = KRAI_UX_SIDE_NONE
+	}
+}
+
+# ---- L2 单元格：陆军列（8 dm 分支 + 兜底；数值 = 该国系数链变量） ----
+defined_text = {
+	name = KRAI_GetCellLand
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_blitz }
+		}
+		localization_key = KRAI_UX_CELL_BLITZ
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_attrition }
+		}
+		localization_key = KRAI_UX_CELL_ATTRITION
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_overstretch }
+		}
+		localization_key = KRAI_UX_CELL_OVERSTRETCH
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_laststand }
+		}
+		localization_key = KRAI_UX_CELL_LASTSTAND
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_defend }
+		}
+		localization_key = KRAI_UX_CELL_DEFEND
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_peoples_war }
+		}
+		localization_key = KRAI_UX_CELL_PEOPLES
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_counter }
+		}
+		localization_key = KRAI_UX_CELL_COUNTER
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_deepland }
+		}
+		localization_key = KRAI_UX_CELL_DEEPLAND
+	}
+	text = {
+		localization_key = KRAI_UX_CELL_NONE
+	}
+}
+
+# ---- L2 单元格：空军列 ----
+defined_text = {
+	name = KRAI_GetCellAir
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_supremacy }
+		}
+		localization_key = KRAI_UX_CELL_AIR
+	}
+	text = {
+		localization_key = KRAI_UX_CELL_NONE
+	}
+}
+
+# ---- L2 单元格：海军列 ----
+defined_text = {
+	name = KRAI_GetCellNaval
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_supremacy }
+		}
+		localization_key = KRAI_UX_CELL_NAVY
+	}
+	text = {
+		localization_key = KRAI_UX_CELL_NONE
+	}
+}
+
+# ---- L2 单元格：生产列 ----
+defined_text = {
+	name = KRAI_GetCellProduction
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_mobilize }
+		}
+		localization_key = KRAI_UX_CELL_MOBILIZE
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_supremacy }
+		}
+		localization_key = KRAI_UX_CELL_DOCKYARD
+	}
+	text = {
+		localization_key = KRAI_UX_CELL_NONE
+	}
+}
+
+# ---- L2 单元格：科研列 ----
+defined_text = {
+	name = KRAI_GetCellResearch
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_mobilize }
+		}
+		localization_key = KRAI_UX_CELL_RESEARCH_MOB
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_deepland }
+		}
+		localization_key = KRAI_UX_CELL_RESEARCH_DEEP
+	}
+	text = {
+		localization_key = KRAI_UX_CELL_NONE
+	}
+}
+
+# ---- L2 单元格：人力列 ----
+defined_text = {
+	name = KRAI_GetCellManpower
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_laststand }
+		}
+		localization_key = KRAI_UX_CELL_MORALE
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_peoples_war }
+		}
+		localization_key = KRAI_UX_CELL_WEEKLY
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_defend }
+		}
+		localization_key = KRAI_UX_CELL_MOBIL
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_counter }
+		}
+		localization_key = KRAI_UX_CELL_CONSC
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_overstretch }
+		}
+		localization_key = KRAI_UX_CELL_WS
+	}
+	text = {
+		localization_key = KRAI_UX_CELL_NONE
+	}
+}
+
+# ---- L2 单元格：代价列 ----
+defined_text = {
+	name = KRAI_GetCellCost
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_blitz }
+		}
+		localization_key = KRAI_UX_CELL_FUEL
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_overstretch }
+		}
+		localization_key = KRAI_UX_CELL_CG_OVER
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_laststand }
+		}
+		localization_key = KRAI_UX_CELL_CIV_LAST
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_defend }
+		}
+		localization_key = KRAI_UX_CELL_CIV_DEF
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_peoples_war }
+		}
+		localization_key = KRAI_UX_CELL_CG_PEOPLES
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_counter }
+		}
+		localization_key = KRAI_UX_CELL_CIV_COUNT
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_mobilize }
+		}
+		localization_key = KRAI_UX_CELL_CG_MOB
+	}
+	text = {
+		trigger = {
+			has_dynamic_modifier = { modifier = krai_dm_supremacy }
+		}
+		localization_key = KRAI_UX_CELL_AFUEL
+	}
+	text = {
+		localization_key = KRAI_UX_CELL_NONE
+	}
+}
+
+# ---- ③ 当前选中战争名（9 路） ----
+defined_text = {
+	name = KRAI_GetSelWarName
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 1 }
+		}
+		localization_key = KRAI_WAR_2WK
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 2 }
+		}
+		localization_key = KRAI_WAR_2ACW
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 3 }
+		}
+		localization_key = KRAI_WAR_GEAW
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 4 }
+		}
+		localization_key = KRAI_WAR_CAIRO_PACT
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 5 }
+		}
+		localization_key = KRAI_WAR_INDIA
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 6 }
+		}
+		localization_key = KRAI_UX_WAR_SLOT1
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 7 }
+		}
+		localization_key = KRAI_UX_WAR_SLOT2
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 8 }
+		}
+		localization_key = KRAI_UX_WAR_SLOT3
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 9 }
+		}
+		localization_key = KRAI_UX_WAR_SLOT4
+	}
+	text = {
+		localization_key = KRAI_WAR_GENERIC
+	}
+}
+
+# ---- 表尾战争进展条（9 路：2wk 阶段行；命名/槽位 未生效/运行中两分支；兜底） ----
+defined_text = {
+	name = KRAI_GetProgressLine
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 1 }
+		}
+		localization_key = KRAI_UX_PROG_2WK
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 2 }
+			OR = {
+				check_variable = { global.krai_conflict_2acw_total = 0 }
+				check_variable = { global.krai_conflict_2acw_end_days = 0 }
+			}
+		}
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 2 }
+			set_temp_variable = { krai_ux_left = { value = global.krai_conflict_2acw_end_day subtract = global.krai_day_seq } }
+		}
+		localization_key = KRAI_UX_PROG_2ACW
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 3 }
+			OR = {
+				check_variable = { global.krai_conflict_geaw_total = 0 }
+				check_variable = { global.krai_conflict_geaw_end_days = 0 }
+			}
+		}
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 3 }
+			set_temp_variable = { krai_ux_left = { value = global.krai_conflict_geaw_end_day subtract = global.krai_day_seq } }
+		}
+		localization_key = KRAI_UX_PROG_GEAW
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 4 }
+			OR = {
+				check_variable = { global.krai_conflict_cairo_pact_total = 0 }
+				check_variable = { global.krai_conflict_cairo_pact_end_days = 0 }
+			}
+		}
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 4 }
+			set_temp_variable = { krai_ux_left = { value = global.krai_conflict_cairo_pact_end_day subtract = global.krai_day_seq } }
+		}
+		localization_key = KRAI_UX_PROG_CAIRO
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 5 }
+			OR = {
+				check_variable = { global.krai_conflict_india_unification_total = 0 }
+				check_variable = { global.krai_conflict_india_unification_end_days = 0 }
+			}
+		}
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 5 }
+			set_temp_variable = { krai_ux_left = { value = global.krai_conflict_india_unification_end_day subtract = global.krai_day_seq } }
+		}
+		localization_key = KRAI_UX_PROG_INDIA
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 6 }
+			OR = {
+				check_variable = { global.krai_slot1_total = 0 }
+				check_variable = { global.krai_slot1_duration = 0 }
+			}
+		}
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 6 }
+			set_temp_variable = { krai_ux_left = { value = global.krai_slot1_end_day subtract = global.krai_day_seq } }
+		}
+		localization_key = KRAI_UX_PROG_SLOT1
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 7 }
+			OR = {
+				check_variable = { global.krai_slot2_total = 0 }
+				check_variable = { global.krai_slot2_duration = 0 }
+			}
+		}
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 7 }
+			set_temp_variable = { krai_ux_left = { value = global.krai_slot2_end_day subtract = global.krai_day_seq } }
+		}
+		localization_key = KRAI_UX_PROG_SLOT2
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 8 }
+			OR = {
+				check_variable = { global.krai_slot3_total = 0 }
+				check_variable = { global.krai_slot3_duration = 0 }
+			}
+		}
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 8 }
+			set_temp_variable = { krai_ux_left = { value = global.krai_slot3_end_day subtract = global.krai_day_seq } }
+		}
+		localization_key = KRAI_UX_PROG_SLOT3
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 9 }
+			OR = {
+				check_variable = { global.krai_slot4_total = 0 }
+				check_variable = { global.krai_slot4_duration = 0 }
+			}
+		}
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+	text = {
+		trigger = {
+			check_variable = { global.krai_ui_selected_conflict = 9 }
+			set_temp_variable = { krai_ux_left = { value = global.krai_slot4_end_day subtract = global.krai_day_seq } }
+		}
+		localization_key = KRAI_UX_PROG_SLOT4
+	}
+	text = {
+		localization_key = KRAI_UX_PROG_IDLE
+	}
+}

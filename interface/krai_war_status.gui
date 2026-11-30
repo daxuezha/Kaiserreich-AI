@@ -1,0 +1,2873 @@
+# KRAI 2WK Narrative AI - 三段式控制台布局（krai_war_status.gui；R6-W2D 拥有本文件）
+# ============================================================================
+# 任务：KRAI_UX整改方案_v20.md 三段式控制台（L0 标题栏 / L1 战争横条 /
+#       L2 A 区状态表格 / L3 B 区操作台）+ 悬浮图标入口（收起态）。
+#       取代旧 S1 最小面板（v2.0 附录 D：旧布局作废）。
+#
+# K12 对应关系（window_name 必须与 scripted_gui 一致）：
+#   common/scripted_guis/krai_scripted_gui.txt
+#     krai_ux_icon    → 本文件 "krai_ux_icon_window"（收起态悬浮图标）
+#     krai_ux_console → 本文件 "krai_ux_console_window"（主控台 900×640）
+#   dynamic_lists：
+#     krai_ux_table_grid（gridbox，名称逐字绑定，MTG_naval_treaty 同款）
+#       + country_scope_entry_container = krai_ux_table_row（本文件顶层行容器）
+#
+# 布局（v20 §1 mockup；坐标为本文件定稿）：
+#   L0 y0-28    标题 / 当前战争名（KRAI_GetSelWarName）/ 关闭
+#   L1 y32-66   9 战争块（base + _on 选中态同位叠放，visible 互斥）
+#   L2 y72-342  工具行 A（8 列组按钮+●）/ 工具行 B（排序/筛选/进展条）
+#               表格区（表头固定 + 滚动容器内单 gridbox 整行同步，
+#               滚动条 = 表格最右侧，v20 §4.5）
+#   L3 y348-586 操作台滚动容器（右缘滚动条，v20 §4.5：
+#               平面子元素滚动 = vanilla countrydiplomacyview.gui:2273
+#               lend_lease_win_top 先例）：
+#               ① 全局（8,6）→ ② 三变体面板（8,404 同位互斥）→
+#               ③ 针对性增强（8,622）→ ④ 动作（8,760）
+#   页脚 y594   版本/只读标识
+#
+# 文本绑定：
+#   - 动态值 = defined_text 名（krai_scripted_loc.txt：KRAI_GetSelWarName /
+#     KRAI_GetSortMode / KRAI_GetFilterMode / KRAI_GetRowSide /
+#     KRAI_GetCell<Land|Air|Naval|Production|Research|Manpower|Cost> /
+#     KRAI_GetProgressLine / KRAI_GetIntensityName / KRAI_GetPhaseName /
+#     KRAI_GetScenarioName / KRAI_GetForcedName）——「text = defined_text 名」
+#     为 S1 面板同款已验证写法。
+#   - 数值读出 = loc 键内嵌 [?global.<var>]（buttonText/text 均可解析，
+#     wiki Scripted_GUI_modding.md:348 buttonText = "v: [?v] i: [?i]" 先例）。
+#   - 行国家名 = KRAI_UX_ROW_NAME = "[This.GetName]"（行容器 scope = 行国家，
+#     vanilla MTG_naval_treaty 成员行同款 scope 绑定）。
+#   - 静态标签/按钮文字/tooltip = KRAI_UX_* loc 键（.yml 交付）。
+#
+# 资源（全部已核实定义，无新 .gfx）：
+#   - GFX_tiled_plain_bg          vanilla countrytechtreeview.gfx:218（主背景）
+#   - GFX_tiled_research_bg       vanilla countrytechtreeview.gfx:28（分区衬底）
+#   - GFX_tiled_window_small      vanilla core.gfx:168（L3 区衬底）
+#   - GFX_button_94x31 / GFX_button_123x34 vanilla core.gfx:617/:603
+#   - GFX_closebutton             vanilla general_stuff.gfx:208
+#   - GFX_flag_small              vanilla（MTG 条约成员行旗先例）
+#   - GFX_idea_ger_revive_the_kaiserreich  KR ideas.gfx:185（悬浮图标）
+#   - right_vertical_slider       vanilla core.gui:248（extendedScrollbarType
+#                                  全局模板，verticalScrollbar 按名引用）
+#   - 字体 hoi_16mbs / hoi_18mbs / hoi_20b  vanilla core.gfx
+#
+# 语法模板：KR gui_mitteleuropa.gui（悬浮图标窗 77×77 + 按钮）；
+#   vanilla achievements.gui / acesview.gui（滚动容器 + gridbox）；
+#   vanilla countrydiplomacyview.gui:2273（滚动容器平面子元素）；
+#   旧 krai_conflict_monitor.gui（本 mod 已验证 gridbox/行容器写法，
+#   随 R6 退役删除，此处按同款字段名重建）。
+# ============================================================================
+guiTypes = {
+
+	# ================================================================
+	# 悬浮图标窗（收起态；可见性 = scripted_gui visible 门控）
+	# ================================================================
+	containerWindowType = {
+		name = "krai_ux_icon_window"
+		position = { x = -6 y = 170 }
+		size = { width = 77 height = 77 }
+		orientation = upper_right
+
+		background = {
+			name = "Background"
+			quadTextureSprite = "GFX_tiled_research_bg"
+		}
+
+		buttonType = {
+			name = "krai_ux_icon_button"
+			position = { x = 8 y = 4 }
+			quadTextureSprite = "GFX_idea_ger_revive_the_kaiserreich"
+			clicksound = click_ok
+			pdx_tooltip = KRAI_UX_TT_ICON
+		}
+	}
+
+	# ================================================================
+	# 主控台（900×640）
+	# ================================================================
+	containerWindowType = {
+		name = "krai_ux_console_window"
+		position = { x = 0 y = 0 }
+		size = { width = 900 height = 640 }
+		orientation = center
+
+		moveable = yes
+		click_to_front = yes
+
+		background = {
+			name = "Background"
+			quadTextureSprite = "GFX_tiled_plain_bg"
+		}
+
+		# ---- L0 标题栏 ----
+		instantTextBoxType = {
+			name = "krai_ux_title"
+			position = { x = 0 y = 4 }
+			font = "hoi_20b"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_TITLE"
+			maxWidth = 400
+			maxHeight = 24
+			fixedsize = yes
+			format = center
+			alwaystransparent = yes
+		}
+		instantTextBoxType = {
+			name = "krai_ux_sel_war"
+			position = { x = -260 y = 8 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetSelWarName"
+			maxWidth = 220
+			maxHeight = 20
+			fixedsize = yes
+			format = right
+			orientation = upper_right
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_close_button"
+			position = { x = -32 y = 2 }
+			quadTextureSprite = "GFX_closebutton"
+			clicksound = click_close
+			orientation = upper_right
+		}
+
+		# ---- L1 战争横条（9 块；base 未选中 / _on 选中，同位叠放）----
+		buttonType = {
+			name = "krai_ux_tab1_button"
+			position = { x = 8 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB1"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_2WK
+		}
+		buttonType = {
+			name = "krai_ux_tab1_button_on"
+			position = { x = 8 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB1_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_2WK
+		}
+		buttonType = {
+			name = "krai_ux_tab2_button"
+			position = { x = 106 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB2"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_2ACW
+		}
+		buttonType = {
+			name = "krai_ux_tab2_button_on"
+			position = { x = 106 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB2_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_2ACW
+		}
+		buttonType = {
+			name = "krai_ux_tab3_button"
+			position = { x = 204 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB3"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_GEAW
+		}
+		buttonType = {
+			name = "krai_ux_tab3_button_on"
+			position = { x = 204 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB3_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_GEAW
+		}
+		buttonType = {
+			name = "krai_ux_tab4_button"
+			position = { x = 302 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB4"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_CAIRO_PACT
+		}
+		buttonType = {
+			name = "krai_ux_tab4_button_on"
+			position = { x = 302 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB4_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_CAIRO_PACT
+		}
+		buttonType = {
+			name = "krai_ux_tab5_button"
+			position = { x = 400 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB5"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_INDIA
+		}
+		buttonType = {
+			name = "krai_ux_tab5_button_on"
+			position = { x = 400 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB5_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_WAR_INDIA
+		}
+		buttonType = {
+			name = "krai_ux_tab6_button"
+			position = { x = 498 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB6"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SLOT_TAB
+		}
+		buttonType = {
+			name = "krai_ux_tab6_button_on"
+			position = { x = 498 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB6_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SLOT_TAB
+		}
+		buttonType = {
+			name = "krai_ux_tab7_button"
+			position = { x = 596 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB7"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SLOT_TAB
+		}
+		buttonType = {
+			name = "krai_ux_tab7_button_on"
+			position = { x = 596 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB7_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SLOT_TAB
+		}
+		buttonType = {
+			name = "krai_ux_tab8_button"
+			position = { x = 694 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB8"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SLOT_TAB
+		}
+		buttonType = {
+			name = "krai_ux_tab8_button_on"
+			position = { x = 694 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB8_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SLOT_TAB
+		}
+		buttonType = {
+			name = "krai_ux_tab9_button"
+			position = { x = 792 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB9"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SLOT_TAB
+		}
+		buttonType = {
+			name = "krai_ux_tab9_button_on"
+			position = { x = 792 y = 32 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_TAB9_ON"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SLOT_TAB
+		}
+
+		# ---- L2 工具行 A：8 列组开关（● 标记叠角）----
+		buttonType = {
+			name = "krai_ux_grp_land_button"
+			position = { x = 8 y = 72 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_GRP_LAND"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_GRP_LAND
+		}
+		instantTextBoxType = {
+			name = "krai_ux_grp_land_mark"
+			position = { x = 86 y = 69 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_MARK"
+			maxWidth = 16
+			maxHeight = 16
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_grp_air_button"
+			position = { x = 118 y = 72 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_GRP_AIR"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_GRP_AIR
+		}
+		instantTextBoxType = {
+			name = "krai_ux_grp_air_mark"
+			position = { x = 196 y = 69 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_MARK"
+			maxWidth = 16
+			maxHeight = 16
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_grp_naval_button"
+			position = { x = 228 y = 72 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_GRP_NAVAL"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_GRP_NAVAL
+		}
+		instantTextBoxType = {
+			name = "krai_ux_grp_naval_mark"
+			position = { x = 306 y = 69 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_MARK"
+			maxWidth = 16
+			maxHeight = 16
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_grp_production_button"
+			position = { x = 338 y = 72 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_GRP_PRODUCTION"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_GRP_PRODUCTION
+		}
+		instantTextBoxType = {
+			name = "krai_ux_grp_production_mark"
+			position = { x = 416 y = 69 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_MARK"
+			maxWidth = 16
+			maxHeight = 16
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_grp_research_button"
+			position = { x = 448 y = 72 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_GRP_RESEARCH"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_GRP_RESEARCH
+		}
+		instantTextBoxType = {
+			name = "krai_ux_grp_research_mark"
+			position = { x = 526 y = 69 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_MARK"
+			maxWidth = 16
+			maxHeight = 16
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_grp_manpower_button"
+			position = { x = 558 y = 72 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_GRP_MANPOWER"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_GRP_MANPOWER
+		}
+		instantTextBoxType = {
+			name = "krai_ux_grp_manpower_mark"
+			position = { x = 636 y = 69 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_MARK"
+			maxWidth = 16
+			maxHeight = 16
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_grp_cost_button"
+			position = { x = 668 y = 72 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_GRP_COST"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_GRP_COST
+		}
+		instantTextBoxType = {
+			name = "krai_ux_grp_cost_mark"
+			position = { x = 746 y = 69 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_MARK"
+			maxWidth = 16
+			maxHeight = 16
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_grp_progress_button"
+			position = { x = 778 y = 72 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_GRP_PROGRESS"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_GRP_PROGRESS
+		}
+		instantTextBoxType = {
+			name = "krai_ux_grp_progress_mark"
+			position = { x = 856 y = 69 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_MARK"
+			maxWidth = 16
+			maxHeight = 16
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+
+		# ---- L2 工具行 B：排序 / 筛选（模式回显）+ 战争进展条 ----
+		buttonType = {
+			name = "krai_ux_sort_button"
+			position = { x = 8 y = 107 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_SORT"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_SORT
+		}
+		instantTextBoxType = {
+			name = "krai_ux_sort_val"
+			position = { x = 108 y = 113 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetSortMode"
+			maxWidth = 130
+			maxHeight = 18
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+		buttonType = {
+			name = "krai_ux_filter_button"
+			position = { x = 246 y = 107 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "KRAI_UX_FILTER"
+			buttonFont = "hoi_16mbs"
+			clicksound = click_action
+			pdx_tooltip = KRAI_UX_TT_FILTER
+		}
+		instantTextBoxType = {
+			name = "krai_ux_filter_val"
+			position = { x = 346 y = 113 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetFilterMode"
+			maxWidth = 160
+			maxHeight = 18
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+		instantTextBoxType = {
+			name = "krai_ux_progress_strip"
+			position = { x = 516 y = 112 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetProgressLine"
+			maxWidth = 360
+			maxHeight = 20
+			fixedsize = yes
+			format = right
+			alwaystransparent = yes
+		}
+
+		# ---- L2 表格区（表头固定 + 滚动容器内单 gridbox 整行同步）----
+		containerWindowType = {
+			name = "krai_ux_table_area"
+			position = { x = 10 y = 142 }
+			size = { width = 880 height = 200 }
+			Orientation = upper_left
+
+			background = {
+				name = "Background"
+				quadTextureSprite = "GFX_tiled_research_bg"
+			}
+
+			# 表头（固定行；列组联动的 7 列显隐走 _visible）
+			instantTextBoxType = {
+				name = "krai_ux_head_country"
+				position = { x = 8 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_COUNTRY"
+				maxWidth = 148
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+			instantTextBoxType = {
+				name = "krai_ux_head_side"
+				position = { x = 160 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_SIDE"
+				maxWidth = 108
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+			instantTextBoxType = {
+				name = "krai_ux_head_land"
+				position = { x = 278 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_LAND"
+				maxWidth = 76
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+			instantTextBoxType = {
+				name = "krai_ux_head_air"
+				position = { x = 362 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_AIR"
+				maxWidth = 76
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+			instantTextBoxType = {
+				name = "krai_ux_head_naval"
+				position = { x = 446 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_NAVAL"
+				maxWidth = 76
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+			instantTextBoxType = {
+				name = "krai_ux_head_production"
+				position = { x = 530 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_PRODUCTION"
+				maxWidth = 76
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+			instantTextBoxType = {
+				name = "krai_ux_head_research"
+				position = { x = 614 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_RESEARCH"
+				maxWidth = 76
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+			instantTextBoxType = {
+				name = "krai_ux_head_manpower"
+				position = { x = 698 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_MANPOWER"
+				maxWidth = 76
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+			instantTextBoxType = {
+				name = "krai_ux_head_cost"
+				position = { x = 782 y = 4 }
+				font = "hoi_16mbs"
+				borderSize = { x = 0 y = 0 }
+				text = "KRAI_UX_HEAD_COST"
+				maxWidth = 76
+				maxHeight = 18
+				fixedsize = yes
+				format = left
+				alwaystransparent = yes
+			}
+
+			# 滚动容器（滚动条 = 表格最右侧；vanilla achievements.gui 同款）
+			containerWindowType = {
+				name = "krai_ux_table_scroll"
+				position = { x = 0 y = 24 }
+				size = { width = 880 height = 176 }
+				Orientation = upper_left
+
+				verticalScrollbar = "right_vertical_slider"
+				scroll_wheel_factor = 30
+				smooth_scrolling = yes
+
+				gridboxtype = {
+					name = "krai_ux_table_grid"
+					position = { x = 0 y = 0 }
+					size = { width = 858 height = 176 }
+					slotsize = { width = 858 height = 36 }
+					max_slots_horizontal = 1
+					format = "UPPER_LEFT"
+				}
+
+				instantTextBoxType = {
+					name = "krai_ux_empty_text"
+					position = { x = 0 y = 20 }
+					font = "hoi_18mbs"
+					borderSize = { x = 0 y = 0 }
+					text = "KRAI_UX_TABLE_EMPTY"
+					maxWidth = 840
+					maxHeight = 40
+					fixedsize = yes
+					format = center
+					alwaystransparent = yes
+				}
+			}
+		}
+
+		# ---- L3 B 区操作台（右侧滚动条；①~④ 平面子元素滚动，
+		#      vanilla countrydiplomacyview.gui:2273 lend_lease_win_top 先例）----
+		containerWindowType = {
+			name = "krai_ux_l3_area"
+			position = { x = 10 y = 348 }
+			size = { width = 880 height = 238 }
+			Orientation = upper_left
+
+			background = {
+				name = "Background"
+				quadTextureSprite = "GFX_tiled_window_small"
+			}
+
+			containerWindowType = {
+				name = "krai_ux_l3_scroll"
+				position = { x = 0 y = 0 }
+				size = { width = 880 height = 238 }
+				Orientation = upper_left
+
+				verticalScrollbar = "right_vertical_slider"
+				scroll_wheel_factor = 30
+				smooth_scrolling = yes
+
+				# ---- ① 全局控制 ----
+				containerWindowType = {
+					name = "krai_ux_g_group"
+					position = { x = 8 y = 6 }
+					size = { width = 840 height = 392 }
+					Orientation = upper_left
+
+					instantTextBoxType = {
+						name = "krai_ux_g_header"
+						position = { x = 0 y = 0 }
+						font = "hoi_18mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_G_HEADER"
+						maxWidth = 840
+						maxHeight = 20
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 行 1：强度
+					instantTextBoxType = {
+						name = "krai_ux_g_int_lbl"
+						position = { x = 0 y = 30 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INTENSITY"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int0_button"
+						position = { x = 100 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_INT0"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INT
+					}
+					buttonType = {
+						name = "krai_ux_g_int1_button"
+						position = { x = 200 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_INT1"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INT
+					}
+					buttonType = {
+						name = "krai_ux_g_int2_button"
+						position = { x = 300 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_INT2"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INT
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int0_mark"
+						position = { x = 378 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int1_mark"
+						position = { x = 278 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int2_mark"
+						position = { x = 178 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_display"
+						position = { x = 410 y = 30 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_GetIntensityName"
+						maxWidth = 220
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 行 2：剧本组
+					instantTextBoxType = {
+						name = "krai_ux_g_scn_lbl"
+						position = { x = 0 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_SCN"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_scn0_button"
+						position = { x = 100 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_SCN0"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_SCN
+					}
+					buttonType = {
+						name = "krai_ux_g_scn1_button"
+						position = { x = 200 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_SCN1"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_SCN
+					}
+					buttonType = {
+						name = "krai_ux_g_scn2_button"
+						position = { x = 300 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_SCN2"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_SCN
+					}
+					buttonType = {
+						name = "krai_ux_g_scn3_button"
+						position = { x = 400 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_SCN3"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_SCN
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_scn0_mark"
+						position = { x = 478 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_scn1_mark"
+						position = { x = 378 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_scn2_mark"
+						position = { x = 278 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_scn3_mark"
+						position = { x = 178 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_scn_display"
+						position = { x = 510 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_GetScenarioName"
+						maxWidth = 320
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 行 3：强制结局
+					instantTextBoxType = {
+						name = "krai_ux_g_force_lbl"
+						position = { x = 0 y = 102 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_FORCE"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_force0_button"
+						position = { x = 100 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_FORCE0"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_FORCE
+					}
+					buttonType = {
+						name = "krai_ux_g_force1_button"
+						position = { x = 200 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_FORCE1"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_FORCE
+					}
+					buttonType = {
+						name = "krai_ux_g_force2_button"
+						position = { x = 300 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_FORCE2"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_FORCE
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_force0_mark"
+						position = { x = 378 y = 93 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_force1_mark"
+						position = { x = 278 y = 93 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_force2_mark"
+						position = { x = 178 y = 93 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_force_display"
+						position = { x = 410 y = 102 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_GetForcedName"
+						maxWidth = 250
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 行 4：削弱杠杆 + 援助
+					instantTextBoxType = {
+						name = "krai_ux_g_weak_lbl"
+						position = { x = 0 y = 138 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_WEAKENING"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_weakening_button"
+						position = { x = 100 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_WEAKENING"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_WEAKENING
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_weakening_mark"
+						position = { x = 178 y = 129 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_gate_button"
+						position = { x = 200 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_GATE"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_GATE
+					}
+					buttonType = {
+						name = "krai_ux_g_threshold_dec_button"
+						position = { x = 300 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M005"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_THRESHOLD
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_threshold_val"
+						position = { x = 394 y = 138 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_THRESHOLD"
+						maxWidth = 58
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_threshold_inc_button"
+						position = { x = 458 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P005"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_THRESHOLD
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_aid_lbl"
+						position = { x = 566 y = 138 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_AID"
+						maxWidth = 64
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_aid_button"
+						position = { x = 640 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_AID"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_AID
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_aid_mark"
+						position = { x = 718 y = 129 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+
+					# 行 5 标题：模块间隔
+					instantTextBoxType = {
+						name = "krai_ux_g_intervals_lbl"
+						position = { x = 0 y = 174 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INTERVALS"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 间隔步进（两列 × 六行；左列 x=0/100/194/262，右列 +430）
+					instantTextBoxType = {
+						name = "krai_ux_g_int_phase_lbl"
+						position = { x = 0 y = 202 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_PHASE"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_phase_dec_button"
+						position = { x = 100 y = 196 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_phase_val"
+						position = { x = 194 y = 202 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_PHASE"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_phase_inc_button"
+						position = { x = 262 y = 196 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_buff_lbl"
+						position = { x = 0 y = 234 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_BUFF"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_buff_dec_button"
+						position = { x = 100 y = 228 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_buff_val"
+						position = { x = 194 y = 234 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_BUFF"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_buff_inc_button"
+						position = { x = 262 y = 228 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_state_mods_lbl"
+						position = { x = 0 y = 266 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_STATE_MODS"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_state_mods_dec_button"
+						position = { x = 100 y = 260 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_state_mods_val"
+						position = { x = 194 y = 266 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_STATE_MODS"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_state_mods_inc_button"
+						position = { x = 262 y = 260 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_compensation_lbl"
+						position = { x = 0 y = 298 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_COMPENSATION"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_compensation_dec_button"
+						position = { x = 100 y = 292 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_compensation_val"
+						position = { x = 194 y = 298 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_COMPENSATION"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_compensation_inc_button"
+						position = { x = 262 y = 292 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_weakening_lbl"
+						position = { x = 0 y = 330 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_WEAKENING"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_weakening_dec_button"
+						position = { x = 100 y = 324 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_weakening_val"
+						position = { x = 194 y = 330 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_WEAKENING"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_weakening_inc_button"
+						position = { x = 262 y = 324 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_transfer_lbl"
+						position = { x = 0 y = 362 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_TRANSFER"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_transfer_dec_button"
+						position = { x = 100 y = 356 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_transfer_val"
+						position = { x = 194 y = 362 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_TRANSFER"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_transfer_inc_button"
+						position = { x = 262 y = 356 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_integrity_lbl"
+						position = { x = 430 y = 202 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_INTEGRITY"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_integrity_dec_button"
+						position = { x = 530 y = 196 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_integrity_val"
+						position = { x = 624 y = 202 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_INTEGRITY"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_integrity_inc_button"
+						position = { x = 692 y = 196 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_milaccess_lbl"
+						position = { x = 430 y = 234 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_MILACCESS"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_milaccess_dec_button"
+						position = { x = 530 y = 228 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_milaccess_val"
+						position = { x = 624 y = 234 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_MILACCESS"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_milaccess_inc_button"
+						position = { x = 692 y = 228 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_aid_lbl2"
+						position = { x = 430 y = 266 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_AID"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_aid_dec_button"
+						position = { x = 530 y = 260 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_aid_val"
+						position = { x = 624 y = 266 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_AID"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_aid_inc_button"
+						position = { x = 692 y = 260 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_conflict_lbl"
+						position = { x = 430 y = 298 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_CONFLICT"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_conflict_dec_button"
+						position = { x = 530 y = 292 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_conflict_val"
+						position = { x = 624 y = 298 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_CONFLICT"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_conflict_inc_button"
+						position = { x = 692 y = 292 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+
+					instantTextBoxType = {
+						name = "krai_ux_g_int_curve_lbl"
+						position = { x = 430 y = 330 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_INT_CURVE"
+						maxWidth = 96
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_curve_dec_button"
+						position = { x = 530 y = 324 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+					instantTextBoxType = {
+						name = "krai_ux_g_int_curve_val"
+						position = { x = 624 y = 330 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_INT_CURVE"
+						maxWidth = 60
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_g_int_curve_inc_button"
+						position = { x = 692 y = 324 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P5"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_INTERVALS
+					}
+				}
+
+				# ---- ② 本战争 · 2WK 阶段组（三变体同位，visible 互斥）----
+				containerWindowType = {
+					name = "krai_ux_l3_2wk_panel"
+					position = { x = 8 y = 404 }
+					size = { width = 840 height = 140 }
+					Orientation = upper_left
+
+					instantTextBoxType = {
+						name = "krai_ux_w2_header"
+						position = { x = 0 y = 0 }
+						font = "hoi_18mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_W2_HEADER"
+						maxWidth = 840
+						maxHeight = 20
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 行 1：阶段推进 + 1→2 阶段天数
+					buttonType = {
+						name = "krai_ux_w_phase_adv_button"
+						position = { x = 0 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_PHASE_ADV"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_ADV
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_phase_display"
+						position = { x = 110 y = 30 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_GetPhaseName"
+						maxWidth = 170
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_p12d_lbl"
+						position = { x = 310 y = 30 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_P12D"
+						maxWidth = 76
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_p12_days_dec_button"
+						position = { x = 390 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M30"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_TH
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_p12d_val"
+						position = { x = 484 y = 30 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_P12D"
+						maxWidth = 58
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_p12_days_inc_button"
+						position = { x = 552 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P30"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_TH
+					}
+
+					# 行 2：1→2 强度份额 + 2→3 强度份额
+					instantTextBoxType = {
+						name = "krai_ux_w_p12sp_lbl"
+						position = { x = 0 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_P12SP"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_p12_sp_dec_button"
+						position = { x = 100 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M005"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_TH
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_p12sp_val"
+						position = { x = 194 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_P12SP"
+						maxWidth = 58
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_p12_sp_inc_button"
+						position = { x = 262 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P005"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_TH
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_p23sp_lbl"
+						position = { x = 430 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_P23SP"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_p23_sp_dec_button"
+						position = { x = 530 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M005"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_TH
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_p23sp_val"
+						position = { x = 624 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_P23SP"
+						maxWidth = 58
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_p23_sp_inc_button"
+						position = { x = 692 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P005"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_TH
+					}
+
+					# 行 3：3→4 强度份额
+					instantTextBoxType = {
+						name = "krai_ux_w_p34sp_lbl"
+						position = { x = 0 y = 102 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_P34SP"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_p34_sp_dec_button"
+						position = { x = 100 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M005"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_TH
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_p34sp_val"
+						position = { x = 194 y = 102 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_P34SP"
+						maxWidth = 58
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_p34_sp_inc_button"
+						position = { x = 262 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P005"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_PHASE_TH
+					}
+				}
+
+				# ---- ② 本战争 · 命名冲突预设（sel 2-5）----
+				containerWindowType = {
+					name = "krai_ux_l3_named_panel"
+					position = { x = 8 y = 404 }
+					size = { width = 840 height = 140 }
+					Orientation = upper_left
+
+					instantTextBoxType = {
+						name = "krai_ux_wn_header"
+						position = { x = 0 y = 0 }
+						font = "hoi_18mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_WN_HEADER"
+						maxWidth = 840
+						maxHeight = 20
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 行 1：结局三选
+					instantTextBoxType = {
+						name = "krai_ux_wn_end_lbl"
+						position = { x = 0 y = 30 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_END"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_n_end1_button"
+						position = { x = 100 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_END1"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_END
+					}
+					buttonType = {
+						name = "krai_ux_w_n_end2_button"
+						position = { x = 200 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_END2"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_END
+					}
+					buttonType = {
+						name = "krai_ux_w_n_end3_button"
+						position = { x = 300 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_END3"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_END
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_n_end1_mark"
+						position = { x = 378 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_n_end2_mark"
+						position = { x = 278 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_n_end3_mark"
+						position = { x = 178 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+
+					# 行 2：走向三模板
+					instantTextBoxType = {
+						name = "krai_ux_wn_arc_lbl"
+						position = { x = 0 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_ARC"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_n_arc1_button"
+						position = { x = 100 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_ARC1"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_ARC
+					}
+					buttonType = {
+						name = "krai_ux_w_n_arc2_button"
+						position = { x = 200 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_ARC2"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_ARC
+					}
+					buttonType = {
+						name = "krai_ux_w_n_arc3_button"
+						position = { x = 300 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_ARC3"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_ARC
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_n_arc1_mark"
+						position = { x = 378 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_n_arc2_mark"
+						position = { x = 278 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_n_arc3_mark"
+						position = { x = 178 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+
+					# 行 3：结束日步进 / 取消 / 使生效
+					instantTextBoxType = {
+						name = "krai_ux_wn_days_lbl"
+						position = { x = 0 y = 102 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_DAYS"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_n_days_dec_button"
+						position = { x = 100 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M30"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_DAYS
+					}
+					buttonType = {
+						name = "krai_ux_w_n_days_inc_button"
+						position = { x = 194 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P30"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_DAYS
+					}
+					buttonType = {
+						name = "krai_ux_w_n_cancel_button"
+						position = { x = 310 y = 96 }
+						quadTextureSprite = "GFX_button_123x34"
+						buttonText = "KRAI_UX_BTN_CANCEL"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_CANCEL
+					}
+					buttonType = {
+						name = "krai_ux_w_n_apply_button"
+						position = { x = 443 y = 96 }
+						quadTextureSprite = "GFX_button_123x34"
+						buttonText = "KRAI_UX_BTN_APPLY"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_ok
+						pdx_tooltip = KRAI_UX_TT_APPLY
+					}
+				}
+
+				# ---- ② 本战争 · 通用战争槽位（sel 6-9）----
+				containerWindowType = {
+					name = "krai_ux_l3_slot_panel"
+					position = { x = 8 y = 404 }
+					size = { width = 840 height = 210 }
+					Orientation = upper_left
+
+					instantTextBoxType = {
+						name = "krai_ux_ws_header"
+						position = { x = 0 y = 0 }
+						font = "hoi_18mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_WS_HEADER"
+						maxWidth = 840
+						maxHeight = 20
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 行 1：换锚点 / 释放槽位
+					buttonType = {
+						name = "krai_ux_w_s_cycle_button"
+						position = { x = 0 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_CYCLE"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_CYCLE
+					}
+					buttonType = {
+						name = "krai_ux_w_s_release_button"
+						position = { x = 110 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_RELEASE"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_RELEASE
+					}
+
+					# 行 2：结局三选
+					instantTextBoxType = {
+						name = "krai_ux_ws_end_lbl"
+						position = { x = 0 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_END"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_s_end1_button"
+						position = { x = 100 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_END1"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_END
+					}
+					buttonType = {
+						name = "krai_ux_w_s_end2_button"
+						position = { x = 200 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_END2"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_END
+					}
+					buttonType = {
+						name = "krai_ux_w_s_end3_button"
+						position = { x = 300 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_END3"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_END
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_s_end1_mark"
+						position = { x = 378 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_s_end2_mark"
+						position = { x = 278 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_s_end3_mark"
+						position = { x = 178 y = 57 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+
+					# 行 3：走向三模板
+					instantTextBoxType = {
+						name = "krai_ux_ws_arc_lbl"
+						position = { x = 0 y = 102 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_ARC"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_s_arc1_button"
+						position = { x = 100 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_ARC1"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_ARC
+					}
+					buttonType = {
+						name = "krai_ux_w_s_arc2_button"
+						position = { x = 200 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_ARC2"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_ARC
+					}
+					buttonType = {
+						name = "krai_ux_w_s_arc3_button"
+						position = { x = 300 y = 96 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_ARC3"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_ARC
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_s_arc1_mark"
+						position = { x = 378 y = 93 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_s_arc2_mark"
+						position = { x = 278 y = 93 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_w_s_arc3_mark"
+						position = { x = 178 y = 93 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+
+					# 行 4：时长四档（叠加延长）
+					instantTextBoxType = {
+						name = "krai_ux_ws_dur_lbl"
+						position = { x = 0 y = 138 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_DUR"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_w_s_dur6_button"
+						position = { x = 100 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_DUR6"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_DUR
+					}
+					buttonType = {
+						name = "krai_ux_w_s_dur12_button"
+						position = { x = 194 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_DUR12"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_DUR
+					}
+					buttonType = {
+						name = "krai_ux_w_s_dur18_button"
+						position = { x = 288 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_DUR18"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_DUR
+					}
+					buttonType = {
+						name = "krai_ux_w_s_dur24_button"
+						position = { x = 382 y = 132 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_DUR24"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_DUR
+					}
+
+					# 行 5：使生效
+					buttonType = {
+						name = "krai_ux_w_s_apply_button"
+						position = { x = 0 y = 168 }
+						quadTextureSprite = "GFX_button_123x34"
+						buttonText = "KRAI_UX_BTN_APPLY"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_ok
+						pdx_tooltip = KRAI_UX_TT_APPLY
+					}
+				}
+
+				# ---- ③ 针对性增强（cfx staging）----
+				containerWindowType = {
+					name = "krai_ux_c_group"
+					position = { x = 8 y = 622 }
+					size = { width = 840 height = 140 }
+					Orientation = upper_left
+
+					instantTextBoxType = {
+						name = "krai_ux_c_header"
+						position = { x = 0 y = 0 }
+						font = "hoi_18mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_C_HEADER"
+						maxWidth = 840
+						maxHeight = 20
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+
+					# 行 1：属性类七选一
+					instantTextBoxType = {
+						name = "krai_ux_c_cat_lbl"
+						position = { x = 0 y = 30 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_CAT"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_c_cat_land_button"
+						position = { x = 100 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_GRP_LAND"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_GRP_LAND
+					}
+					buttonType = {
+						name = "krai_ux_c_cat_air_button"
+						position = { x = 194 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_GRP_AIR"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_GRP_AIR
+					}
+					buttonType = {
+						name = "krai_ux_c_cat_naval_button"
+						position = { x = 288 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_GRP_NAVAL"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_GRP_NAVAL
+					}
+					buttonType = {
+						name = "krai_ux_c_cat_production_button"
+						position = { x = 382 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_GRP_PRODUCTION"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_GRP_PRODUCTION
+					}
+					buttonType = {
+						name = "krai_ux_c_cat_research_button"
+						position = { x = 476 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_GRP_RESEARCH"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_GRP_RESEARCH
+					}
+					buttonType = {
+						name = "krai_ux_c_cat_manpower_button"
+						position = { x = 570 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_GRP_MANPOWER"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_GRP_MANPOWER
+					}
+					buttonType = {
+						name = "krai_ux_c_cat_cost_button"
+						position = { x = 664 y = 24 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_GRP_COST"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_GRP_COST
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_cat_land_mark"
+						position = { x = 178 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_cat_air_mark"
+						position = { x = 272 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_cat_naval_mark"
+						position = { x = 366 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_cat_production_mark"
+						position = { x = 460 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_cat_research_mark"
+						position = { x = 554 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_cat_manpower_mark"
+						position = { x = 648 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_cat_cost_mark"
+						position = { x = 742 y = 21 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_MARK"
+						maxWidth = 16
+						maxHeight = 16
+						fixedsize = yes
+						format = right
+						alwaystransparent = yes
+					}
+
+					# 行 2：系数 / 跳变步进（staging 读出）
+					instantTextBoxType = {
+						name = "krai_ux_c_coef_lbl"
+						position = { x = 0 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_COEF"
+						maxWidth = 88
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_c_coef_dec_button"
+						position = { x = 100 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M01"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_COEF
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_coef_val_land"
+						position = { x = 194 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_CFX_LAND"
+						maxWidth = 64
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_coef_val_air"
+						position = { x = 194 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_CFX_AIR"
+						maxWidth = 64
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_coef_val_naval"
+						position = { x = 194 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_CFX_NAVAL"
+						maxWidth = 64
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_coef_val_production"
+						position = { x = 194 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_CFX_PRODUCTION"
+						maxWidth = 64
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_coef_val_research"
+						position = { x = 194 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_CFX_RESEARCH"
+						maxWidth = 64
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_coef_val_manpower"
+						position = { x = 194 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_CFX_MANPOWER"
+						maxWidth = 64
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_coef_val_cost"
+						position = { x = 194 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_CFX_COST"
+						maxWidth = 64
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_c_coef_inc_button"
+						position = { x = 268 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P01"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_COEF
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_jump_lbl"
+						position = { x = 378 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_LBL_JUMP"
+						maxWidth = 56
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_c_jump_dec_button"
+						position = { x = 440 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_M01"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_JUMP
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_jump_val"
+						position = { x = 534 y = 66 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_VAL_CFX_JUMP"
+						maxWidth = 56
+						maxHeight = 18
+						fixedsize = yes
+						format = center
+						alwaystransparent = yes
+					}
+					buttonType = {
+						name = "krai_ux_c_jump_inc_button"
+						position = { x = 600 y = 60 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_P01"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_JUMP
+					}
+
+					# 行 3：载入当前值 / 应用暂存 + 口径提示
+					buttonType = {
+						name = "krai_ux_c_load_button"
+						position = { x = 0 y = 96 }
+						quadTextureSprite = "GFX_button_123x34"
+						buttonText = "KRAI_UX_BTN_LOAD"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_LOAD
+					}
+					buttonType = {
+						name = "krai_ux_c_apply_button"
+						position = { x = 133 y = 96 }
+						quadTextureSprite = "GFX_button_123x34"
+						buttonText = "KRAI_UX_BTN_CAPPLY"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_ok
+						pdx_tooltip = KRAI_UX_TT_CAPPLY
+					}
+					instantTextBoxType = {
+						name = "krai_ux_c_hint"
+						position = { x = 270 y = 102 }
+						font = "hoi_16mbs"
+						borderSize = { x = 0 y = 0 }
+						text = "KRAI_UX_C_HINT"
+						maxWidth = 560
+						maxHeight = 18
+						fixedsize = yes
+						format = left
+						alwaystransparent = yes
+					}
+				}
+
+				# ---- ④ 动作（手动重置 / 立即重算 / 帮助）----
+				containerWindowType = {
+					name = "krai_ux_a_group"
+					position = { x = 8 y = 760 }
+					size = { width = 840 height = 44 }
+					Orientation = upper_left
+
+					buttonType = {
+						name = "krai_ux_a_reset_button"
+						position = { x = 0 y = 4 }
+						quadTextureSprite = "GFX_button_123x34"
+						buttonText = "KRAI_UX_BTN_RESET"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_RESET
+					}
+					buttonType = {
+						name = "krai_ux_a_recalc_button"
+						position = { x = 133 y = 4 }
+						quadTextureSprite = "GFX_button_123x34"
+						buttonText = "KRAI_UX_BTN_RECALC"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_RECALC
+					}
+					buttonType = {
+						name = "krai_ux_help_button"
+						position = { x = 270 y = 5 }
+						quadTextureSprite = "GFX_button_94x31"
+						buttonText = "KRAI_UX_BTN_HELP"
+						buttonFont = "hoi_16mbs"
+						clicksound = click_action
+						pdx_tooltip = KRAI_UX_TT_HELP
+					}
+				}
+			}
+		}
+
+		# ---- 页脚 ----
+		instantTextBoxType = {
+			name = "krai_ux_footer"
+			position = { x = 10 y = 594 }
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_FOOTER"
+			maxWidth = 880
+			maxHeight = 18
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+	}
+
+	# ================================================================
+	# L2 表格行条目（dynamic_lists country_scope_entry_container；
+	# 行内 scope = 行国家；国旗 GFX_flag_small =
+	# vanilla MTG_naval_treaty 成员行同款 scope 绑定）
+	# ================================================================
+	containerWindowType = {
+		name = "krai_ux_table_row"
+		size = { width = 858 height = 35 }
+
+		iconType = {
+			name = "krai_ux_row_flag"
+			position = { x = 6 y = 4 }
+			quadTextureSprite = "GFX_flag_small"
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_name"
+			position = { x = 40 y = 7 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_UX_ROW_NAME"
+			maxWidth = 112
+			maxHeight = 20
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_side"
+			position = { x = 160 y = 8 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetRowSide"
+			maxWidth = 108
+			maxHeight = 19
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_land_cell"
+			position = { x = 278 y = 8 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetCellLand"
+			maxWidth = 72
+			maxHeight = 19
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_air_cell"
+			position = { x = 362 y = 8 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetCellAir"
+			maxWidth = 72
+			maxHeight = 19
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_naval_cell"
+			position = { x = 446 y = 8 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetCellNaval"
+			maxWidth = 72
+			maxHeight = 19
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_production_cell"
+			position = { x = 530 y = 8 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetCellProduction"
+			maxWidth = 72
+			maxHeight = 19
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_research_cell"
+			position = { x = 614 y = 8 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetCellResearch"
+			maxWidth = 72
+			maxHeight = 19
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_manpower_cell"
+			position = { x = 698 y = 8 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetCellManpower"
+			maxWidth = 72
+			maxHeight = 19
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "krai_ux_row_cost_cell"
+			position = { x = 782 y = 8 }
+			textureFile = ""
+			font = "hoi_16mbs"
+			borderSize = { x = 0 y = 0 }
+			text = "KRAI_GetCellCost"
+			maxWidth = 72
+			maxHeight = 19
+			fixedsize = yes
+			format = left
+			alwaystransparent = yes
+		}
+	}
+}

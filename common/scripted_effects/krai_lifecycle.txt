@@ -1,0 +1,277 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 生命周期与清理（I13，ch15 §8 全部内容）
+# 文件：common/scripted_effects/krai_lifecycle.txt
+##############################################################################
+# 用途：
+#   ch15 三层清理防护的第二层（on_action 显式清理）与第三层（每日校验）
+#   的效果本体。第一层（enable/remove_trigger 自动失效）在 modifier 定义
+#   侧（I3/I4），本文件无法代写——评估结论见报告_I13.md 遗留 3。
+#
+# 本文件 effect 全名清单（5 个；前 4 个效果名已由 I7 接线按名锁定
+# （报告_I7.md §③），第 5 个为 I6a 前向引用闭合——一字不差，I14 交叉验证）：
+#   01 krai_rebuild_active_wars    [P0] 活跃战争登记数组全量重建（ch15 §4.5/B2）
+#   02 krai_clear_war_modifiers    [P0] 战时修正清理链（ch15 §4.1；on_peace/on_capitulation）
+#   03 krai_maybe_advance_phase    [P0] 和平后阶段推进尝试（ch15 §4.1；委托 I6a 05）
+#   04 krai_daily_integrity_check  [P0] 每日一致性校验（ch15 §3.3；不动 phase，Q7）
+#   05 krai_full_reset             [P1/P2] 国家级一键全量清理（ch15 §4.2/§8）
+#
+# 调用方（本文件不定义任何 on_action / 调度器，接线权在 I7）：
+#   · common/on_actions/krai_on_actions.txt（I7）：
+#       on_peace（THIS = 不再与任何国家交战，Q-L4）→ 02 + 03；
+#       on_capitulation（ROOT = 投降国）→ 02（只清理，Q5 红线）；
+#       on_annex（ROOT = 胜者，FROM = 被吞并者，Q-L1）→ FROM = { 05 }。
+#   · common/scripted_effects/krai_scheduler.txt（I7）第 7 步 → 04
+#     （间隔 krai_interval_integrity，默认 1 天；scope = 宿主国 GER，
+#     本文件全部效果 scope 无关，仅 global.* 变量与 every_country）。
+#   · common/scripted_effects/krai_effects.txt（I6a）#06 krai_manual_reset
+#     → 01（前向引用闭合，krai_effects.txt:386）。
+#   · 04 内部调用 01（B2 重建，ch15 §3.3 第 2 步）。
+#
+# ch15 §8 其余行的覆盖方式（本文件不重复定义，I7 已内联接线）：
+#   · P1 复国（on_uncapitulation / on_exile_government_reinstated）：
+#     I7 内联「先清后加」（krai_clear_country_modifiers → 
+#     krai_apply_country_modifiers，is_ai + krai_is_relevant_country 过滤），
+#     B3 满足；施加链经 I2 trigger 按当前 faction 重新归属（Q2）。
+#   · P2 退阵营（on_leave_faction）：I7 内联清 + 立即重归属（「下次刷新
+#     自动重归属」的加强版，语义一致）；傀儡/内战/流亡钩子同理由 I7 接线。
+#   · P2 全量重置（mod 中途开关自愈）：出口② = krai_manual_reset（I6a 06，
+#     ch12 decision 唯一入口）；05 是其单国原语补充，不重复实现其全局逻辑。
+#
+# 与 krai_manual_reset（I6a 06，Q7 出口②）的分工（ch15 §8 P2）：
+#   manual_reset = 全局重置（phase/计数器/间隔/every_country 全量清理/
+#   州级重建/数组重建/失衡缓存归零）；05 = 单国原语（on_annex FROM 临终
+#   清理 + 全局指向清理复用入口）。
+#
+# 裁决对齐：
+#   · Q5 红线（自动投降判定零介入）：本文件自动逻辑不读 surrender_progress
+#     做任何介入、不施加/移除任何 surrender 类修正、不干预 capitulation
+#     进程；on_capitulation 钩子只做清理（ch15 §4.3/§5 矩阵）。
+#   · Q7（阶段只进不退 + 两出口）：本文件不写 global.krai_phase（03 只委托
+#     I6a 阶段机，出口规则归 ch07 §2.1/ch09 §2.1）；04 只清变量/数组类
+#     不一致并打 log 警告，不动 phase（ch15 §3.3）。
+#
+# 语法核实（官方文档实查 + KR/vanilla 实证，全部写法有据）：
+#   · add_to_array / clear_array 短式 + global. 前缀：effects 文档
+#     add_to_array（2279）/ clear_array（2714）条目；KR 00_on_actions_
+#     arrays.txt:21（add_to_array = { global.x = ALB }）、KR MAF focus
+#     :1394（clear_array = global.x）。
+#   · country_exists = <变量>：KR USA triggers:269（global 变量直引）；
+#     变量未设/为 0 时按「国家不存在」处理（KR ACW decisions:23 无守卫
+#     裸用同语义，decision trigger 每次 UI 刷新都评估）。
+#   · check_variable = { <变量> = THIS }：vanilla ETH_scripted_effects:1730
+#     （ETH.host_nation = THIS）；= FROM：KR on_actions_China:1595。
+#   · 「国家引用变量与 0 比较」哨兵模式：KR 00_operation_strat_effects:8
+#     （NOT = { check_variable = { generic_operation_target = 0 } }，
+#     该变量经 get_highest_scored_country 存国家引用）。
+#   · check_variable 短式仅 = / > / <（triggers 文档 2136-2158；I6a D2 纪律）。
+#   · remove_dynamic_modifier 裸式 / remove_ideas 列表式 / has_global_flag /
+#     log：I6a 同款写法（krai_effects.txt）+ effects 文档 log 条目。
+##############################################################################
+
+# ============ 01 活跃战争登记数组全量重建 [P0]（ch15 §4.5，B2） ============
+# 数组元素值 = 战争编号（ch14 UI 只读数据源约定：1 = 第二次世界大战）。
+# 必须每次全量重建、绝不增量维护，否则积累幽灵战争项（ch15 §4.5/B2）。
+# 调用方：krai_manual_reset（I6a 06，前向引用）+ 04 每日校验。
+
+krai_rebuild_active_wars = {
+	clear_array = global.krai_active_wars
+
+	# 战争 1 = 2WK：KR 旗标判定（已开战且未结束）
+	if = {
+		limit = {
+			has_global_flag = second_weltkrieg_has_started
+			NOT = { has_global_flag = second_weltkrieg_has_ended }
+		}
+		add_to_array = { global.krai_active_wars = 1 }
+	}
+
+	# 后续战争（编号 2+）按 ch15 §4.5 模式追加：双方 country_exists +
+	# has_war_with 同时成立才登记。当前设计（ch07/ch14）只定义 2WK 一项，
+	# 无其他登记项——预留扩展位，不凭空登记示例战争（避免幽灵数据）。
+}
+
+# ============ 02 战时修正清理链 [P0]（ch15 §4.1） ============
+# 调用方：on_peace（THIS = 不再与任何国家交战，Q-L4）/
+# on_capitulation（投降未灭亡：只清理，零介入投降判定，Q5 红线）。
+# 有意只列 9 个战争类（ch15 §4.1 原文），不是 12 类全量：
+#   · mobilize / total_war / levee 属国家级叙事类，由
+#     krai_clear_country_modifiers 在全量清理路径（周期刷新/手动重置）移除；
+#   · krai_dm_fatigue 绝不在此清（B4：战后疲惫保留 3 年，仅 krai_add_fatigue
+#     首次施加带 days + krai_manual_reset / krai_full_reset 显式移除）；
+#   · krai_idea_phase_2 不清（I5 契约：phase ≠ 2 时自动 cancel）；
+#   · krai_idea_paris_fallen 不清（占领标记，非战时限定；归全量清理路径）。
+
+krai_clear_war_modifiers = {
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_blitz } } remove_dynamic_modifier = { modifier = krai_dm_blitz } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_attrition } } remove_dynamic_modifier = { modifier = krai_dm_attrition } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_overstretch } } remove_dynamic_modifier = { modifier = krai_dm_overstretch } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_laststand } } remove_dynamic_modifier = { modifier = krai_dm_laststand } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_defend } } remove_dynamic_modifier = { modifier = krai_dm_defend } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_peoples_war } } remove_dynamic_modifier = { modifier = krai_dm_peoples_war } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_counter } } remove_dynamic_modifier = { modifier = krai_dm_counter } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_deepland } } remove_dynamic_modifier = { modifier = krai_dm_deepland } }
+	if = { limit = { has_dynamic_modifier = { modifier = krai_dm_supremacy } } remove_dynamic_modifier = { modifier = krai_dm_supremacy } }
+	remove_ideas = { krai_idea_total_war }
+}
+
+# ============ 03 和平后阶段推进尝试 [P0]（ch15 §4.1） ============
+# 阶段推进规则唯一定义 = I6a 05 krai_check_phase_transition（ch07 §2.2；
+# 出口① 2WK 结束任意阶段跳 5 / 只进不退 / 中间阶段提前分出胜负按当前
+# 阶段实际结果走，Q7）。本效果只委托、不重复实现；调度器第 0 步每日也调
+# 05——同一幂等状态机。I14 修正（P0-2）：本文件原注「同日多次调用无
+# 双重推进风险」论断不成立——每次调用可推进 1 级，on_peace 多国同 tick
+# 可级联 2→3→4；现由 05 内 day_seq/phase_adv_seq 守卫保证每自然日
+# 至多推进 1 级（报告_I14.md P0-2；原答报告_I7.md 遗留 4 的结论作废）。
+
+krai_maybe_advance_phase = {
+	krai_check_phase_transition = yes
+}
+
+# ============ 04 每日一致性校验 [P0]（ch15 §3.3，第三层最后防线） ============
+# 调用方：krai_scheduler.txt 第 7 步（间隔 krai_interval_integrity，默认 1 天）。
+# 幂等：发现悬挂/漂移即修复。Q7 红线：本效果绝不触碰 global.krai_phase——
+# 「全局状态与实际战争不符」的不一致由出口② ch12 手动重置
+# （krai_manual_reset）兜底（ch15 §3.3）。
+
+krai_daily_integrity_check = {
+	# ---- 1) B1：全局国家引用悬挂修复（ch15 §3.3 第 1 步）----
+	# ch14 面板列锚点 col1~col6（0 = 空槽）。与 0 比较的哨兵守卫
+	# （KR 00_operation_strat_effects:8 同款）：未设/空槽跳过，不误报。
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_col1_tag = 0 } }
+			NOT = { country_exists = global.krai_col1_tag }
+		}
+		set_variable = { global.krai_col1_tag = 0 }
+		log = "KRAI-I13 integrity: dangling global.krai_col1_tag cleared"
+	}
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_col2_tag = 0 } }
+			NOT = { country_exists = global.krai_col2_tag }
+		}
+		set_variable = { global.krai_col2_tag = 0 }
+		log = "KRAI-I13 integrity: dangling global.krai_col2_tag cleared"
+	}
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_col3_tag = 0 } }
+			NOT = { country_exists = global.krai_col3_tag }
+		}
+		set_variable = { global.krai_col3_tag = 0 }
+		log = "KRAI-I13 integrity: dangling global.krai_col3_tag cleared"
+	}
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_col4_tag = 0 } }
+			NOT = { country_exists = global.krai_col4_tag }
+		}
+		set_variable = { global.krai_col4_tag = 0 }
+		log = "KRAI-I13 integrity: dangling global.krai_col4_tag cleared"
+	}
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_col5_tag = 0 } }
+			NOT = { country_exists = global.krai_col5_tag }
+		}
+		set_variable = { global.krai_col5_tag = 0 }
+		log = "KRAI-I13 integrity: dangling global.krai_col5_tag cleared"
+	}
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_col6_tag = 0 } }
+			NOT = { country_exists = global.krai_col6_tag }
+		}
+		set_variable = { global.krai_col6_tag = 0 }
+		log = "KRAI-I13 integrity: dangling global.krai_col6_tag cleared"
+	}
+	# 自动补偿缓存的领先阵营代表国（I6a 17 ⑤ 存 THIS）：国家灭亡 → 悬挂，
+	# 置 0 后由下次补偿周期（默认 7 天）自然重写。
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_advantage_bloc = 0 } }
+			NOT = { country_exists = global.krai_advantage_bloc }
+		}
+		set_variable = { global.krai_advantage_bloc = 0 }
+		log = "KRAI-I13 integrity: dangling global.krai_advantage_bloc cleared"
+	}
+
+	# ---- 2) B2：幽灵战争修复（ch15 §3.3 第 2 步；数组全量重建）----
+	krai_rebuild_active_wars = yes
+
+	# ---- 3) 修正悬挂兜底（幂等，静默修复；发现即修复不 log 防刷屏）----
+	# 不再交战的国家不应持有战争类修正/战时 idea（施加链严格 has_war
+	# 门控）——on_peace 漏触发时由此修复。
+	# 例外：krai_dm_supremacy 在 phase < 3 可合法无战持有（I6a 施加分支：
+	# ENG phase 1/2 制海、ENT phase 0-2 观望制海，均无 has_war 门控），
+	# 故 supremacy 仅在 phase ≥ 3（此后其全部施加路径均 has_war 门控）
+	# 视为悬挂；其余 8 类在任何阶段都是严格战时门控。
+	every_country = {
+		limit = { NOT = { has_war = yes } }
+		if = { limit = { has_dynamic_modifier = { modifier = krai_dm_blitz } } remove_dynamic_modifier = { modifier = krai_dm_blitz } }
+		if = { limit = { has_dynamic_modifier = { modifier = krai_dm_attrition } } remove_dynamic_modifier = { modifier = krai_dm_attrition } }
+		if = { limit = { has_dynamic_modifier = { modifier = krai_dm_overstretch } } remove_dynamic_modifier = { modifier = krai_dm_overstretch } }
+		if = { limit = { has_dynamic_modifier = { modifier = krai_dm_laststand } } remove_dynamic_modifier = { modifier = krai_dm_laststand } }
+		if = { limit = { has_dynamic_modifier = { modifier = krai_dm_defend } } remove_dynamic_modifier = { modifier = krai_dm_defend } }
+		if = { limit = { has_dynamic_modifier = { modifier = krai_dm_peoples_war } } remove_dynamic_modifier = { modifier = krai_dm_peoples_war } }
+		if = { limit = { has_dynamic_modifier = { modifier = krai_dm_counter } } remove_dynamic_modifier = { modifier = krai_dm_counter } }
+		if = { limit = { has_dynamic_modifier = { modifier = krai_dm_deepland } } remove_dynamic_modifier = { modifier = krai_dm_deepland } }
+		remove_ideas = { krai_idea_total_war }
+		if = {
+			limit = { check_variable = { global.krai_phase > 2 } }
+			if = { limit = { has_dynamic_modifier = { modifier = krai_dm_supremacy } } remove_dynamic_modifier = { modifier = krai_dm_supremacy } }
+		}
+	}
+}
+
+# ============ 05 国家级一键全量清理 [P1/P2]（ch15 §4.2/§8） ============
+# 调用方：on_annex 的 FROM（被吞并方临终清理；FROM 可访问性 Q-L1 已确认，
+# ROOT = 吞并方）。复用入口：任何「单国归零」场景；与 manual_reset 的
+# 分工见文件头（全局重置逻辑不在此重复实现）。
+# 州级修正不在本效果职责内：州随控制权变更由 on_state_control_changed
+# → krai_on_state_changed（I6a 16）重建；全量路径走 manual_reset →
+# krai_rebuild_state_mods。
+# Q5 红线：本效果只清理，零介入投降判定。
+
+krai_full_reset = {
+	# 12 dm + 2 idea 全清（I6a 07：9 战争类 + mobilize/total_war/levee
+	# 叙事类 + krai_idea_total_war / krai_idea_paris_fallen）
+	krai_clear_country_modifiers = yes
+	# B4：全量路径显式移除疲惫与永久旗标——否则复国后 krai_add_fatigue
+	# 被 krai_fatigue_added 永久阻断，该国永远拿不到战后疲惫。
+	remove_dynamic_modifier = { modifier = krai_dm_fatigue }
+	clr_country_flag = krai_fatigue_added
+	# 补偿系数归一（krai_manual_reset 同款；防旧值/未设值发散）
+	set_variable = { krai_comp = 1.0 }
+
+	# ---- B1：清掉指向本国的全局引用（ch15 §4.2；I7 契约请求①
+	#      （报告_I7.md §③）明确要求内置于本效果）----
+	if = {
+		limit = { check_variable = { global.krai_col1_tag = THIS } }
+		set_variable = { global.krai_col1_tag = 0 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_col2_tag = THIS } }
+		set_variable = { global.krai_col2_tag = 0 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_col3_tag = THIS } }
+		set_variable = { global.krai_col3_tag = 0 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_col4_tag = THIS } }
+		set_variable = { global.krai_col4_tag = 0 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_col5_tag = THIS } }
+		set_variable = { global.krai_col5_tag = 0 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_col6_tag = THIS } }
+		set_variable = { global.krai_col6_tag = 0 }
+	}
+	if = {
+		limit = { check_variable = { global.krai_advantage_bloc = THIS } }
+		set_variable = { global.krai_advantage_bloc = 0 }
+	}
+}

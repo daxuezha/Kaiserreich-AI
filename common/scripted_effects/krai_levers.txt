@@ -1,0 +1,346 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 削弱杠杆 + 紧急转移（调度器模块 5/6 实现方）
+# 文件：common/scripted_effects/krai_levers.txt（I6d）
+##############################################################################
+# 用途：
+#   调度器八步链中此前无实现方的两个模块（I6a 任务书漏列，本文件补齐）：
+#     模块 5 削弱杠杆（ch06，R2-1 闸门）→ 效果 01/02
+#     模块 6 紧急转移（ch11 §8，Q8 裁决）→ 效果 03/04
+#   接线方 = krai_scheduler.txt 步骤 5/6（间隔 krai_interval_weakening /
+#   krai_interval_transfer，默认均 1 天；计数器与 eff_interval 变量
+#   I6a #01/#03 已就绪）。
+#
+# Q8 裁决（一期范围，文件头红线）：
+#   紧急转移只做装备级 send_equipment_fraction（已验证安全）；
+#   部队级 transfer_units_fraction 为二期必做项（I12 实测通过后加回，
+#   用户强化：不是可选），本文件严禁出现 transfer_units_fraction。
+#   全项目禁用清单沿用：save_event_target_as / INT/ENT scope /
+#   remove_state_modifier——目标一律 set_variable 存国家引用 + var: 取用。
+#
+# 本文件 effect 全名清单（共 4 个）：
+#   01 krai_evaluate_weakening        削弱闸门评估（ch06 §2.3，R2-1 四要素）
+#   02 krai_execute_weakening         不可逆削弱执行（ch06 §3/§4，优势方阵营成员）
+#   03 krai_check_emergency_transfer  紧急转移检查（ch11 §8.1 阈值 95/99）
+#   04 krai_do_emergency_transfer     紧急转移执行（成员→领袖；领袖→降级方案）
+#
+# 闸门变量契约（ch06 §2.2 配套变量表 + ch12 §4 控制台；I14 交叉验证用）：
+#   global.krai_weakening_enabled        总开关 1/0（默认 1；初始化 I6a）
+#   global.krai_weakening_gate_days      持续超标天数 N（默认 14；
+#                                        ch12 决议 krai_set_weakening_gate_7/14/30）
+#   global.krai_weakening_threshold      超标阈值基准（默认 0.30）
+#   global.krai_weakening_threshold_eff  实际阈值 = 基准 ÷ 强度乘数
+#                                        （krai_set_intensity_mult 同步，
+#                                        krai_effects.txt:200；强度越大阈值越低）
+#   global.krai_weakening_over_days      超标计数（本文件 01 运行时写；
+#                                        初始化由 I6d 补入 krai_init）
+#   global.krai_imbalance_current        失衡度 0~1（自动补偿模块缓存，
+#                                        krai_run_auto_compensation 第 ⑤ 步）
+#   global.krai_advantage_bloc           优势方阵营代表国（补偿模块缓存，
+#                                        存国家 scope；悬挂清理归 I13）
+#   紧急转移一次性旗标：krai_transferred_equipment（country flag，04 写）
+#
+# 语法核实（官方文档实查 + vanilla/KR 实证，2026-11-28）：
+#   · delete_unit 过滤+全删语义：effects 文档 3477（division_template /
+#     id / state 可选过滤，disband 默认 no 不返还装备人力；坑 K13：
+#     绝对禁止无过滤调用）。state = PREV（STATE scope 进国家 scope 后
+#     引用来源州）：vanilla NSB_Soviet.txt:12478-12483（every_state 内
+#     SOS = { delete_unit = { state = PREV disband = no } }）。
+#   · destroy_ships：effects 文档 3540（type + count；count 仅 int/all，
+#     Q16 已关闭，不支持变量）。KR 实证 type = destroyer（GUA events
+#     (Guatemala).txt:818，sub unit 名）与 type = ship_hull_light
+#     （00_useful_scripted_effects.txt:1258，装备 archetype）均可；
+#     本文件按 ch06 §4 用船体类名。battle_cruiser 为引擎实际 sub_unit
+#     键（vanilla units/battlecruiser.txt:2；ch06 原文「battlecruiser」
+#     缺下划线，已修正）。
+#   · has_navy_size：triggers 文档 4480（size / type / unit 参数，示例
+#     unit = heavy_cruiser；仅 size = 任意船型总数）——海军大国判定 +
+#     沉船分档前置守卫（守卫取「现存数 > 档位数」，永不删光一型）。
+#   · send_equipment_fraction：effects 文档 6560（target + value，value
+#     引擎钳位 [0,1]）；KR 实证 target = var:disband_country value = 1
+#     （00_mobilisation_effects.txt:73）、value = 0.2/0.5/1（BUL events
+#     (Bulgaria).txt:1507-1510）。
+#   · divisions_in_state：triggers 文档 2674（state + size，COUNTRY
+#     scope，按「该国位于该州的师数」计数）——口袋州守卫。
+#   · controller = { } STATE scope 链：KR 01 China decisions.txt:1048
+#     （ch13 Q26 已核实）。
+#   · has_war_with = var:global.<名>：KR common/ai_strategy/GER.txt:1004。
+#   · var:global.<名> = { } 作用域进入：vanilla faction_goals_long_term
+#     .txt:1248、KR GER.txt:409；var: 存国引用入 scope 后 PREV 仍指向
+#     来源州：vanilla NSB_Soviet.txt:12472（var:SOV.… = { transfer_state
+#     = PREV }）。
+#   · set_variable = { <名> = faction_leader }：KR 00_white_peace_effects
+#     .txt:25（set_temp_variable 同族赋值语义，本项目统一 set_variable）。
+#   · add_equipment_to_stockpile amount 支持变量且负数=扣减：effects
+#     文档 1263；add_manpower = <变量名>：KR 02_Central America effects
+#     .txt:1134；set_variable 负值字面量：KR GBR effects (United
+#     Kingdom).txt:3。
+#   · check_variable 短式仅 = / > / <（triggers 文档 2136-2158）——本文件
+#     的 >= 一律 NOT { < } 包裹（D2，与 krai_effects.txt 同规）。
+#   · is_faction_leader：triggers 文档 5589；is_in_faction：triggers 文档
+#     5764；num_divisions > N：KR ai_templates/infantry_china.txt:328。
+#
+# 实现裁决与偏差（相对 ch06/ch11 原文；详见 _agent_buffer/impl/报告_I6d.md）：
+#   D1（口袋删师单次单口袋）：ch06 §4「全删该州被围师」按 state 单点
+#      执行；为守住「单次削弱不跌破 60% 红线」（ch06 §4 安全红线），
+#      每次触发对每个削弱对象只随机处理一个口袋州（random_state +
+#      敌控/有师双守卫），不扫全图多口袋齐删。
+#   D2（海军装备扣减改船体 archetype）：ch06 §3.7 的 type = destroyer /
+#      light_cruiser 不是装备名（KR common/units/equipment 无此装备，
+#      照抄会报 unknown equipment），改用 ship_hull_light / ship_hull_
+#     cruiser（KR 实证 archetype）。
+#   D3（沉船 capital 列解读）：ch06 §4 表 capital（bb/bc/cv）按「三类
+#      各删该档数」解读（count 不支持变量，无法三型合计取整）；战列/
+#      战巡/航母各配 has_navy_size 守卫。
+#   D4（领袖自身转移走降级方案）：ch11 §8.3 已确认 scorer 换领袖路线
+#      （Q-E1），但其依赖的 KR 各阵营 change_leader_rule 配置尚待核实
+#      （ch11 §8.3 假设标注：实现期必须先核 common/factions/）；一期先
+#      落地零风险降级方案（转给阵营内民用工厂数最多的成员），scorer
+#      路线留二期。
+#   D5（一次性旗标）：紧急转移按国加 krai_transferred_equipment 永久
+#      旗标——投降进度越线后每日检查必然重复命中，旗标保证一国只转一次。
+#   D6（口袋守卫 num_divisions > 10）：小国军队基数低，一口袋可能击穿
+#      60% 红线，不足 10 个师的国家跳过删师段（仅保留 ①②③ 段削弱）。
+##############################################################################
+
+# ============ 01 削弱闸门评估（ch06 §2.3，R2-1 四要素） ============
+# 四要素：①持续超标 N 天才触发（N = krai_weakening_gate_days，按评估
+# 次数计，间隔默认 1 天即按天）②阈值随强度档位缩放（比较对象
+# krai_weakening_threshold_eff，由 krai_set_intensity_mult 在初始化与
+# 强度变化时同步）③总开关（krai_weakening_enabled，默认 1；关闭后
+# 闸门与执行全部停用，计数冻结）④计数复位（回落清零；触发执行后清零，
+# 需再次累积满 N 天）。>= 按 D2 转 NOT { < }。
+
+krai_evaluate_weakening = {
+	if = {
+		limit = {
+			check_variable = { global.krai_weakening_enabled = 1 }
+			NOT = { check_variable = { global.krai_imbalance_current < global.krai_weakening_threshold_eff } }
+		}
+		# 超标：计数 +1
+		add_to_variable = { global.krai_weakening_over_days = 1 }
+		if = {
+			limit = { NOT = { check_variable = { global.krai_weakening_over_days < global.krai_weakening_gate_days } } }
+			set_variable = { global.krai_weakening_over_days = 0 }
+			krai_execute_weakening = yes
+		}
+	}
+	else_if = {
+		limit = { check_variable = { global.krai_weakening_enabled = 1 } }
+		# 未超标：计数清零
+		set_variable = { global.krai_weakening_over_days = 0 }
+	}
+	# krai_weakening_enabled = 0：整体关闭，什么都不做（ch06 §2.2 要素 3）
+}
+
+# ============ 02 不可逆削弱执行（ch06 §3/§4） ============
+# 触发前提：效果 01 闸门连续超标 N 天。削弱对象 = 优势方阵营成员
+# （经 global.krai_advantage_bloc 存的阵营代表国取其 faction；Q4：
+# 仅 AI、仅管辖国，玩家本国豁免）。内容四段，均不可逆：
+#   ① 人力扣减（ch06 §3.2 基准 -80000 × krai_intensity_mult 插值）
+#   ② 装备库存扣减（ch06 §3.6/§3.7 基准 × 强度乘数插值；D2 船体修正）
+#   ③ 沉船（ch06 §4 固定绝对值分档表；D3；海军大国守卫 has_navy_size
+#      size > 40——非主要海军国只吃 ①②，不删船）
+#   ④ 口袋删师（ch06 §3.1/§4；D1 单口袋 + D6 num_divisions 守卫；
+#      K13：state 过滤 + 全删该州被围师，disband 缺省 = no 直接蒸发）
+
+krai_execute_weakening = {
+	if = {
+		# 悬挂守卫：代表国灭亡/被 I13 置 0 时不进入作用域
+		limit = { country_exists = global.krai_advantage_bloc }
+		var:global.krai_advantage_bloc = {
+			every_faction_member = {
+				limit = {
+					is_ai = yes
+					krai_is_relevant_country = yes
+				}
+				# ---- ① 人力扣减（基准 -80000，× 强度乘数） ----
+				set_variable = { krai_tmp_weaken_mp = -80000 }
+				multiply_variable = { krai_tmp_weaken_mp = global.krai_intensity_mult }
+				add_manpower = krai_tmp_weaken_mp
+				# ---- ② 装备库存扣减（复用单临时变量：赋基准 → 缩放 → 扣减） ----
+				set_variable = { krai_tmp_weaken_eq = -25000 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = infantry_equipment amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -4000 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = artillery_equipment amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -6000 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = support_equipment amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -800 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = light_tank_chassis amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -500 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = medium_tank_chassis amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -200 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = heavy_tank_chassis amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -1500 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = small_plane_airframe amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -600 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = medium_plane_airframe amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -200 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = large_plane_airframe amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -800 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = small_plane_cas_airframe amount = krai_tmp_weaken_eq }
+				# 海军（D2：ch06 §3.7 的 destroyer/light_cruiser 非装备名，
+				# 改船体 archetype；现役舰船删除走下段 ③ destroy_ships）
+				set_variable = { krai_tmp_weaken_eq = -20 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = ship_hull_light amount = krai_tmp_weaken_eq }
+				set_variable = { krai_tmp_weaken_eq = -10 }
+				multiply_variable = { krai_tmp_weaken_eq = global.krai_intensity_mult }
+				add_equipment_to_stockpile = { type = ship_hull_cruiser amount = krai_tmp_weaken_eq }
+				# ---- ③ 沉船（ch06 §4 固定绝对值分档表；count 仅 int，
+				#      守卫「现存数 > 档位数」防删光一型；all 仅限玩家
+				#      显式干预 ch12，本链路禁用） ----
+				# 轻（krai_intensity = 0 / 乘数 0.6）：dd 3 / lc 1 / hc 0 / ss 3 / capital 0
+				if = {
+					limit = {
+						has_navy_size = { size > 40 }
+						check_variable = { global.krai_intensity = 0 }
+					}
+					if = { limit = { has_navy_size = { size > 2 unit = destroyer } } destroy_ships = { type = destroyer count = 3 } }
+					if = { limit = { has_navy_size = { size > 0 unit = light_cruiser } } destroy_ships = { type = light_cruiser count = 1 } }
+					if = { limit = { has_navy_size = { size > 2 unit = submarine } } destroy_ships = { type = submarine count = 3 } }
+				}
+				# 标准（krai_intensity = 1 / 乘数 1.0）：dd 8 / lc 3 / hc 1 / ss 8 / capital 1
+				else_if = {
+					limit = {
+						has_navy_size = { size > 40 }
+						check_variable = { global.krai_intensity = 1 }
+					}
+					if = { limit = { has_navy_size = { size > 7 unit = destroyer } } destroy_ships = { type = destroyer count = 8 } }
+					if = { limit = { has_navy_size = { size > 2 unit = light_cruiser } } destroy_ships = { type = light_cruiser count = 3 } }
+					if = { limit = { has_navy_size = { size > 0 unit = heavy_cruiser } } destroy_ships = { type = heavy_cruiser count = 1 } }
+					if = { limit = { has_navy_size = { size > 7 unit = submarine } } destroy_ships = { type = submarine count = 8 } }
+					if = { limit = { has_navy_size = { size > 0 unit = battleship } } destroy_ships = { type = battleship count = 1 } }
+					if = { limit = { has_navy_size = { size > 0 unit = battle_cruiser } } destroy_ships = { type = battle_cruiser count = 1 } }
+					if = { limit = { has_navy_size = { size > 0 unit = carrier } } destroy_ships = { type = carrier count = 1 } }
+				}
+				# 强（krai_intensity = 2 / 乘数 1.5）：dd 15 / lc 6 / hc 2 / ss 15 / capital 2
+				else_if = {
+					limit = {
+						has_navy_size = { size > 40 }
+						check_variable = { global.krai_intensity = 2 }
+					}
+					if = { limit = { has_navy_size = { size > 14 unit = destroyer } } destroy_ships = { type = destroyer count = 15 } }
+					if = { limit = { has_navy_size = { size > 5 unit = light_cruiser } } destroy_ships = { type = light_cruiser count = 6 } }
+					if = { limit = { has_navy_size = { size > 1 unit = heavy_cruiser } } destroy_ships = { type = heavy_cruiser count = 2 } }
+					if = { limit = { has_navy_size = { size > 14 unit = submarine } } destroy_ships = { type = submarine count = 15 } }
+					if = { limit = { has_navy_size = { size > 1 unit = battleship } } destroy_ships = { type = battleship count = 2 } }
+					if = { limit = { has_navy_size = { size > 1 unit = battle_cruiser } } destroy_ships = { type = battle_cruiser count = 2 } }
+					if = { limit = { has_navy_size = { size > 1 unit = carrier } } destroy_ships = { type = carrier count = 2 } }
+				}
+				# ---- ④ 口袋删师（D1 单口袋 + D6 守卫；K13 全删语义） ----
+				if = {
+					limit = {
+						has_war = yes
+						num_divisions > 10
+					}
+					# 存自身引用（全局临时变量，用后清零；禁 event target）
+					set_variable = { global.krai_tmp_weaken_target = THIS }
+					# 随机取一个「敌控且本国有师驻扎」的州 = 口袋州；
+					# 双守卫：controller 与本国交战（KR GER.txt:1004 写法）
+					# + divisions_in_state 有师（triggers 文档 2674）
+					random_state = {
+						limit = {
+							controller = { has_war_with = var:global.krai_tmp_weaken_target }
+							var:global.krai_tmp_weaken_target = { divisions_in_state = { state = PREV size > 0 } }
+						}
+						# 全删该州被围师（vanilla NSB_Soviet.txt:12478 同型：
+						# state = PREV + var: 入 scope 保 PREV 指向来源州）
+						var:global.krai_tmp_weaken_target = {
+							delete_unit = { state = PREV disband = no }
+						}
+					}
+					set_variable = { global.krai_tmp_weaken_target = 0 }
+				}
+			}
+		}
+	}
+}
+
+# ============ 03 紧急转移检查（ch11 §8.1，Q8：一期仅装备级） ============
+# 普通国 surrender_progress > 0.95 / 主要国 > 0.99（Q-E 已定：大国恢复
+# 力强，95% 就转会过早放弃；99% 基本等于无救，小国 95% 保住装备不白丢）。
+# 检查对象：AI 管辖国（Q4 玩家本国豁免）、交战中、有阵营、未转过
+# （D5 一次性旗标）。转移动作本体在效果 04。
+
+krai_check_emergency_transfer = {
+	every_country = {
+		limit = {
+			is_ai = yes
+			krai_is_relevant_country = yes
+			has_war = yes
+			is_in_faction = yes
+			NOT = { has_country_flag = krai_transferred_equipment }
+		}
+		if = {
+			limit = {
+				is_major = yes
+				check_variable = { surrender_progress > 0.99 }
+			}
+			krai_do_emergency_transfer = yes
+		}
+		else_if = {
+			limit = {
+				NOT = { is_major = yes }
+				check_variable = { surrender_progress > 0.95 }
+			}
+			krai_do_emergency_transfer = yes
+		}
+	}
+}
+
+# ============ 04 紧急转移执行（ch11 §8.1/§8.3；Q8：仅装备级） ============
+# 情形 A 普通成员 → send_equipment_fraction 全量（value = 1，KR
+#   00_mobilisation_effects.txt:73 同型）转给阵营领袖（Q2）。
+# 情形 B 领袖自身 → D4 降级方案：转给阵营内民用工厂数最多的成员
+#   （零风险、不切领袖；ch11 §8.3 scorer 换领袖路线留二期）。
+# 接收方一律经变量引用（ch11 §8.4 红线：禁 save_event_target_as）。
+
+krai_do_emergency_transfer = {
+	# ---- 情形 A：普通成员 → 阵营领袖 ----
+	if = {
+		limit = { NOT = { is_faction_leader = yes } }
+		set_variable = { krai_tmp_recipient = faction_leader }
+		send_equipment_fraction = { target = var:krai_tmp_recipient value = 1 }
+		# ---- I24 接线（I21 报告 ②，ch16 §4.5）：紧急转移同步运输船 110%
+		#      附赠（接收方变量 → convoy_complement → 清零；03 内自带
+		#      country_exists 悬挂守卫）----
+		set_variable = { global.krai_tmp_aid_recipient = var:krai_tmp_recipient }
+		krai_aid_convoy_complement = yes
+		set_variable = { global.krai_tmp_aid_recipient = 0 }
+		set_country_flag = krai_transferred_equipment
+	}
+	# ---- 情形 B：领袖自身 → 降级方案（工厂数最多的成员） ----
+	else = {
+		set_variable = { global.krai_tmp_best_factories = -1 }
+		every_faction_member = {
+			limit = { NOT = { is_faction_leader = yes } }
+			if = {
+				limit = { check_variable = { num_of_civilian_factories > global.krai_tmp_best_factories } }
+				set_variable = { global.krai_tmp_best_factories = num_of_civilian_factories }
+				set_variable = { global.krai_tmp_recipient = THIS }
+			}
+		}
+		# 找到接收方才转（阵营无其他成员时保底不转）
+		if = {
+			limit = { check_variable = { global.krai_tmp_best_factories > -1 } }
+			send_equipment_fraction = { target = var:global.krai_tmp_recipient value = 1 }
+			# ---- I24 接线（同情形 A；ch16 §4.5）----
+			set_variable = { global.krai_tmp_aid_recipient = global.krai_tmp_recipient }
+			krai_aid_convoy_complement = yes
+			set_variable = { global.krai_tmp_aid_recipient = 0 }
+		}
+		set_variable = { global.krai_tmp_best_factories = -1 }
+		set_variable = { global.krai_tmp_recipient = 0 }
+		set_country_flag = krai_transferred_equipment
+	}
+}

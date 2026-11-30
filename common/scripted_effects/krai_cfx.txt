@@ -1,0 +1,1343 @@
+##############################################################################
+# KRAI 2WK Narrative AI - UX 控制台 cfx 引擎（krai_cfx.txt；R6-W2D 拥有本文件）
+##############################################################################
+# 用途（KRAI_UX整改方案_v20.md §6 cfx + §8 文件组织）：
+#   1. krai_ui_init            UI 状态/cfx 变量幂等初始化（on_startup +
+#                             scheduler 双挂，旧档读入兜底）
+#   2. krai_cfx_compute_factors  每国 cfx 因子合成（krai_apply_country_modifiers
+#                             开头调用；产出 krai_tmp_cfx_<cat> 供 69 处
+#                             krai_compute_coefficients 插入乘法消费）
+#   3. krai_cfx_apply_slots    槽位冲突 cfx 因子落地（锚点 + every_enemy_country
+#                             双通道；UI 应用/初始化时调用）
+#
+# 变量契约（72 个 cfx 目标变量，默认全部 1.0 = 无效果）：
+#   global.krai_cfx_<key>_<cat>_coef   系数目标值（key × cat，63 个）
+#   global.krai_cfx_<key>_jump         跳变强度（key，9 个）
+#     key ∈ { 2wk, 2acw, geaw, cairo_pact, india_unification, slot1..slot4 }
+#     cat ∈ { land, air, naval, production, research, manpower, cost }
+#   生效公式（v1 近似，登记单 §简化）：
+#     factor = 1 + (coef − 1) × jump        （每 cat 独立）
+#
+# 每冲突守卫：NOT jump = 0 —— 旧档未初始化时 jump 未定义 = 0，整块跳过，
+#   保证旧档读入零效果；UI 步进范围 0.1-3.0，玩家不可达 0。
+#
+# 合并防清零：slot 因子（krai_tmp_cfx_slot_<cat>）由 apply_slots 在 UI 时机
+#   写入并持久；compute_factors 合并时用 >0 守卫乘法，未定义/0 国（如战后
+#   新释放国家）自动跳过乘法，避免 multiply_variable 把因子清成 0。
+#
+# 语法依据（全部本 mod / wiki 实证，无凭记忆 token）：
+#   set_variable 值块链式算术   krai_effects.txt:894（value = { value = X multiply = Y }）
+#                              krai_conflicts.txt:1646（value = { value = X add = 1 }）
+#   check_variable 守卫跳 0     krai_scheduler.txt:31 同款 NOT { < } 包裹纪律
+#   country_exists = var       krai_conflicts.txt:384（引擎自身用法）
+#   var:global.X = { ... }     krai_conflicts.txt:390（槽位锚点 scope 进入）
+#   every_enemy_country        wiki Effect.md（1.0 起，country scope）
+#   has_war_with = USA         标准 trigger（KR GER.txt:1004 同款 var 形亦合法）
+##############################################################################
+
+# ============ 01 UI / cfx 幂等初始化（global scope） ============
+krai_ui_init = {
+	if = {
+		limit = { NOT = { has_global_flag = krai_ui_initialized } }
+		set_global_flag = krai_ui_initialized
+		# ---- UI 状态（panel_on 默认 0 = 图标模式）----
+		set_variable = { global.krai_ui_panel_on = 0 }
+		set_variable = { global.krai_ui_selected_conflict = 1 }
+		set_variable = { global.krai_ui_sort_mode = 0 }
+		set_variable = { global.krai_ui_country_filter = 0 }
+		set_variable = { global.krai_ui_cfx_cat = 1 }
+		# ---- L2 列组开关（8 个，默认全开）----
+		set_variable = { global.krai_ui_colgroup_land = 1 }
+		set_variable = { global.krai_ui_colgroup_air = 1 }
+		set_variable = { global.krai_ui_colgroup_naval = 1 }
+		set_variable = { global.krai_ui_colgroup_production = 1 }
+		set_variable = { global.krai_ui_colgroup_research = 1 }
+		set_variable = { global.krai_ui_colgroup_manpower = 1 }
+		set_variable = { global.krai_ui_colgroup_cost = 1 }
+		set_variable = { global.krai_ui_colgroup_progress = 1 }
+		# ---- cfx 暂存（staging，L1 点击载入 / ③ 步进编辑）----
+		set_variable = { global.krai_cfx_stage_land = 1.0 }
+		set_variable = { global.krai_cfx_stage_air = 1.0 }
+		set_variable = { global.krai_cfx_stage_naval = 1.0 }
+		set_variable = { global.krai_cfx_stage_production = 1.0 }
+		set_variable = { global.krai_cfx_stage_research = 1.0 }
+		set_variable = { global.krai_cfx_stage_manpower = 1.0 }
+		set_variable = { global.krai_cfx_stage_cost = 1.0 }
+		set_variable = { global.krai_cfx_stage_jump = 1.0 }
+		# ---- cfx 目标变量（72 个，默认 1.0 = 无效果）----
+		set_variable = { global.krai_cfx_2wk_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_2wk_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_2wk_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_2wk_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_2wk_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_2wk_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_2wk_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_2acw_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_2acw_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_2acw_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_2acw_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_2acw_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_2acw_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_2acw_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_geaw_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_geaw_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_geaw_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_geaw_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_geaw_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_geaw_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_geaw_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_cairo_pact_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_cairo_pact_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_cairo_pact_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_cairo_pact_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_cairo_pact_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_cairo_pact_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_cairo_pact_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_india_unification_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_india_unification_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_india_unification_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_india_unification_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_india_unification_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_india_unification_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_india_unification_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot1_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot1_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot1_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot1_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot1_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot1_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot1_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot2_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot2_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot2_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot2_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot2_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot2_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot2_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot3_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot3_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot3_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot3_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot3_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot3_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot3_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot4_land_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot4_air_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot4_naval_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot4_production_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot4_research_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot4_manpower_coef = 1.0 }
+		set_variable = { global.krai_cfx_slot4_cost_coef = 1.0 }
+		set_variable = { global.krai_cfx_2wk_jump = 1.0 }
+		set_variable = { global.krai_cfx_2acw_jump = 1.0 }
+		set_variable = { global.krai_cfx_geaw_jump = 1.0 }
+		set_variable = { global.krai_cfx_cairo_pact_jump = 1.0 }
+		set_variable = { global.krai_cfx_india_unification_jump = 1.0 }
+		set_variable = { global.krai_cfx_slot1_jump = 1.0 }
+		set_variable = { global.krai_cfx_slot2_jump = 1.0 }
+		set_variable = { global.krai_cfx_slot3_jump = 1.0 }
+		set_variable = { global.krai_cfx_slot4_jump = 1.0 }
+		# ---- 槽位换锚点游标（确定性候选循环基準）----
+		set_variable = { global.krai_slot1_cursor = 0 }
+		set_variable = { global.krai_slot2_cursor = 0 }
+		set_variable = { global.krai_slot3_cursor = 0 }
+		set_variable = { global.krai_slot4_cursor = 0 }
+		# ---- 槽位因子落地（含 every_country 归一，见 03）----
+		krai_cfx_apply_slots = yes
+		# ---- L2 行数组初建（07）----
+		krai_ux_rebuild_rows = yes
+	}
+}
+
+# ============ 04 cfx 暂存载入（global scope；L1 切换 + ③ [载入] 按钮） ============
+krai_cfx_load_stage = {
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 1 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_2wk_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_2wk_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_2wk_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_2wk_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_2wk_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_2wk_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_2wk_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_2wk_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 2 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_2acw_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_2acw_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_2acw_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_2acw_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_2acw_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_2acw_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_2acw_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_2acw_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 3 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_geaw_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_geaw_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_geaw_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_geaw_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_geaw_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_geaw_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_geaw_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_geaw_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 4 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_cairo_pact_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_cairo_pact_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_cairo_pact_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_cairo_pact_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_cairo_pact_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_cairo_pact_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_cairo_pact_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_cairo_pact_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 5 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_india_unification_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_india_unification_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_india_unification_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_india_unification_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_india_unification_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_india_unification_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_india_unification_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_india_unification_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 6 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_slot1_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_slot1_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_slot1_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_slot1_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_slot1_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_slot1_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_slot1_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_slot1_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 7 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_slot2_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_slot2_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_slot2_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_slot2_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_slot2_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_slot2_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_slot2_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_slot2_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 8 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_slot3_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_slot3_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_slot3_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_slot3_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_slot3_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_slot3_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_slot3_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_slot3_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 9 } }
+		set_variable = { global.krai_cfx_stage_land = global.krai_cfx_slot4_land_coef }
+		set_variable = { global.krai_cfx_stage_air = global.krai_cfx_slot4_air_coef }
+		set_variable = { global.krai_cfx_stage_naval = global.krai_cfx_slot4_naval_coef }
+		set_variable = { global.krai_cfx_stage_production = global.krai_cfx_slot4_production_coef }
+		set_variable = { global.krai_cfx_stage_research = global.krai_cfx_slot4_research_coef }
+		set_variable = { global.krai_cfx_stage_manpower = global.krai_cfx_slot4_manpower_coef }
+		set_variable = { global.krai_cfx_stage_cost = global.krai_cfx_slot4_cost_coef }
+		set_variable = { global.krai_cfx_stage_jump = global.krai_cfx_slot4_jump }
+	}
+}
+
+# ============ 05 cfx 暂存应用（global scope；③ [应用] 按钮） ============
+# 命名冲突/2wk：写入后下次周期刷新生效（可配合 ④ [立即重算] 提前生效）。
+# 槽位：写入后即时调 krai_cfx_apply_slots 重算槽位因子。
+krai_cfx_apply_stage = {
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 1 } }
+		set_variable = { global.krai_cfx_2wk_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_2wk_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_2wk_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_2wk_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_2wk_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_2wk_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_2wk_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_2wk_jump = global.krai_cfx_stage_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 2 } }
+		set_variable = { global.krai_cfx_2acw_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_2acw_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_2acw_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_2acw_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_2acw_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_2acw_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_2acw_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_2acw_jump = global.krai_cfx_stage_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 3 } }
+		set_variable = { global.krai_cfx_geaw_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_geaw_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_geaw_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_geaw_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_geaw_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_geaw_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_geaw_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_geaw_jump = global.krai_cfx_stage_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 4 } }
+		set_variable = { global.krai_cfx_cairo_pact_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_cairo_pact_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_cairo_pact_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_cairo_pact_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_cairo_pact_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_cairo_pact_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_cairo_pact_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_cairo_pact_jump = global.krai_cfx_stage_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 5 } }
+		set_variable = { global.krai_cfx_india_unification_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_india_unification_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_india_unification_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_india_unification_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_india_unification_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_india_unification_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_india_unification_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_india_unification_jump = global.krai_cfx_stage_jump }
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 6 } }
+		set_variable = { global.krai_cfx_slot1_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_slot1_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_slot1_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_slot1_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_slot1_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_slot1_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_slot1_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_slot1_jump = global.krai_cfx_stage_jump }
+		krai_cfx_apply_slots = yes
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 7 } }
+		set_variable = { global.krai_cfx_slot2_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_slot2_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_slot2_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_slot2_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_slot2_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_slot2_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_slot2_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_slot2_jump = global.krai_cfx_stage_jump }
+		krai_cfx_apply_slots = yes
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 8 } }
+		set_variable = { global.krai_cfx_slot3_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_slot3_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_slot3_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_slot3_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_slot3_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_slot3_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_slot3_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_slot3_jump = global.krai_cfx_stage_jump }
+		krai_cfx_apply_slots = yes
+	}
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 9 } }
+		set_variable = { global.krai_cfx_slot4_land_coef = global.krai_cfx_stage_land }
+		set_variable = { global.krai_cfx_slot4_air_coef = global.krai_cfx_stage_air }
+		set_variable = { global.krai_cfx_slot4_naval_coef = global.krai_cfx_stage_naval }
+		set_variable = { global.krai_cfx_slot4_production_coef = global.krai_cfx_stage_production }
+		set_variable = { global.krai_cfx_slot4_research_coef = global.krai_cfx_stage_research }
+		set_variable = { global.krai_cfx_slot4_manpower_coef = global.krai_cfx_stage_manpower }
+		set_variable = { global.krai_cfx_slot4_cost_coef = global.krai_cfx_stage_cost }
+		set_variable = { global.krai_cfx_slot4_jump = global.krai_cfx_stage_jump }
+		krai_cfx_apply_slots = yes
+	}
+}
+
+# ============ 06 槽位换锚点（global scope；② 槽位区 [换锚点] 按钮） ============
+# 确定性候选循环（登记单 §换锚点）：
+#   候选 = 在战 且 未被任何槽位锚定；两遍法：先计数候选池，游标 +1 越界回卷，
+#   再按固定迭代序取第 cursor 个。同一局面下确定性；候选池变化后同一游标
+#   可能指向不同国（v1 接受，登记）。旧锚点已起算 → 先回退（I23 pick 决议
+#   同款序列，krai_conflict_decisions.txt:114-133）。
+#   候选池空 → 本次点击无操作（游标回卷，无害）。
+krai_slot_cycle_anchor = {
+	# ---- 槽位 1（选中 = 6）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 6 } }
+		set_variable = { global.krai_slot1_cursor = { value = global.krai_slot1_cursor add = 1 } }
+		set_variable = { global.krai_ux_pool = 0 }
+		every_country = {
+			limit = {
+				has_war = yes
+				NOT = { check_variable = { global.krai_slot1_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot2_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot3_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot4_tag = THIS } }
+			}
+			add_to_variable = { global.krai_ux_pool = 1 }
+		}
+		if = {
+			limit = { check_variable = { global.krai_slot1_cursor > global.krai_ux_pool } }
+			set_variable = { global.krai_slot1_cursor = 1 }
+		}
+		set_variable = { global.krai_ux_i = 0 }
+		every_country = {
+			limit = {
+				has_war = yes
+				NOT = { check_variable = { global.krai_slot1_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot2_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot3_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot4_tag = THIS } }
+			}
+			add_to_variable = { global.krai_ux_i = 1 }
+			if = {
+				limit = { check_variable = { global.krai_ux_i = global.krai_slot1_cursor } }
+				if = {
+					limit = {
+						NOT = { check_variable = { global.krai_slot1_tag = 0 } }
+						check_variable = { global.krai_slot1_total > 0 }
+					}
+					set_variable = { global.krai_slot1_cancel = 1 }
+					krai_conflicts_cancel_preset = yes
+				}
+				set_variable = { global.krai_slot1_tag = THIS }
+				set_variable = { global.krai_slot1_ending = 0 }
+				set_variable = { global.krai_slot1_arc = 0 }
+				set_variable = { global.krai_slot1_duration = 0 }
+				set_variable = { global.krai_slot1_player_set = 0 }
+				set_variable = { global.krai_slot1_cancel = 0 }
+				krai_cfx_apply_slots = yes
+			}
+		}
+	}
+	# ---- 槽位 2（选中 = 7）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 7 } }
+		set_variable = { global.krai_slot2_cursor = { value = global.krai_slot2_cursor add = 1 } }
+		set_variable = { global.krai_ux_pool = 0 }
+		every_country = {
+			limit = {
+				has_war = yes
+				NOT = { check_variable = { global.krai_slot1_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot2_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot3_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot4_tag = THIS } }
+			}
+			add_to_variable = { global.krai_ux_pool = 1 }
+		}
+		if = {
+			limit = { check_variable = { global.krai_slot2_cursor > global.krai_ux_pool } }
+			set_variable = { global.krai_slot2_cursor = 1 }
+		}
+		set_variable = { global.krai_ux_i = 0 }
+		every_country = {
+			limit = {
+				has_war = yes
+				NOT = { check_variable = { global.krai_slot1_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot2_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot3_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot4_tag = THIS } }
+			}
+			add_to_variable = { global.krai_ux_i = 1 }
+			if = {
+				limit = { check_variable = { global.krai_ux_i = global.krai_slot2_cursor } }
+				if = {
+					limit = {
+						NOT = { check_variable = { global.krai_slot2_tag = 0 } }
+						check_variable = { global.krai_slot2_total > 0 }
+					}
+					set_variable = { global.krai_slot2_cancel = 1 }
+					krai_conflicts_cancel_preset = yes
+				}
+				set_variable = { global.krai_slot2_tag = THIS }
+				set_variable = { global.krai_slot2_ending = 0 }
+				set_variable = { global.krai_slot2_arc = 0 }
+				set_variable = { global.krai_slot2_duration = 0 }
+				set_variable = { global.krai_slot2_player_set = 0 }
+				set_variable = { global.krai_slot2_cancel = 0 }
+				krai_cfx_apply_slots = yes
+			}
+		}
+	}
+	# ---- 槽位 3（选中 = 8）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 8 } }
+		set_variable = { global.krai_slot3_cursor = { value = global.krai_slot3_cursor add = 1 } }
+		set_variable = { global.krai_ux_pool = 0 }
+		every_country = {
+			limit = {
+				has_war = yes
+				NOT = { check_variable = { global.krai_slot1_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot2_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot3_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot4_tag = THIS } }
+			}
+			add_to_variable = { global.krai_ux_pool = 1 }
+		}
+		if = {
+			limit = { check_variable = { global.krai_slot3_cursor > global.krai_ux_pool } }
+			set_variable = { global.krai_slot3_cursor = 1 }
+		}
+		set_variable = { global.krai_ux_i = 0 }
+		every_country = {
+			limit = {
+				has_war = yes
+				NOT = { check_variable = { global.krai_slot1_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot2_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot3_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot4_tag = THIS } }
+			}
+			add_to_variable = { global.krai_ux_i = 1 }
+			if = {
+				limit = { check_variable = { global.krai_ux_i = global.krai_slot3_cursor } }
+				if = {
+					limit = {
+						NOT = { check_variable = { global.krai_slot3_tag = 0 } }
+						check_variable = { global.krai_slot3_total > 0 }
+					}
+					set_variable = { global.krai_slot3_cancel = 1 }
+					krai_conflicts_cancel_preset = yes
+				}
+				set_variable = { global.krai_slot3_tag = THIS }
+				set_variable = { global.krai_slot3_ending = 0 }
+				set_variable = { global.krai_slot3_arc = 0 }
+				set_variable = { global.krai_slot3_duration = 0 }
+				set_variable = { global.krai_slot3_player_set = 0 }
+				set_variable = { global.krai_slot3_cancel = 0 }
+				krai_cfx_apply_slots = yes
+			}
+		}
+	}
+	# ---- 槽位 4（选中 = 9）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 9 } }
+		set_variable = { global.krai_slot4_cursor = { value = global.krai_slot4_cursor add = 1 } }
+		set_variable = { global.krai_ux_pool = 0 }
+		every_country = {
+			limit = {
+				has_war = yes
+				NOT = { check_variable = { global.krai_slot1_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot2_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot3_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot4_tag = THIS } }
+			}
+			add_to_variable = { global.krai_ux_pool = 1 }
+		}
+		if = {
+			limit = { check_variable = { global.krai_slot4_cursor > global.krai_ux_pool } }
+			set_variable = { global.krai_slot4_cursor = 1 }
+		}
+		set_variable = { global.krai_ux_i = 0 }
+		every_country = {
+			limit = {
+				has_war = yes
+				NOT = { check_variable = { global.krai_slot1_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot2_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot3_tag = THIS } }
+				NOT = { check_variable = { global.krai_slot4_tag = THIS } }
+			}
+			add_to_variable = { global.krai_ux_i = 1 }
+			if = {
+				limit = { check_variable = { global.krai_ux_i = global.krai_slot4_cursor } }
+				if = {
+					limit = {
+						NOT = { check_variable = { global.krai_slot4_tag = 0 } }
+						check_variable = { global.krai_slot4_total > 0 }
+					}
+					set_variable = { global.krai_slot4_cancel = 1 }
+					krai_conflicts_cancel_preset = yes
+				}
+				set_variable = { global.krai_slot4_tag = THIS }
+				set_variable = { global.krai_slot4_ending = 0 }
+				set_variable = { global.krai_slot4_arc = 0 }
+				set_variable = { global.krai_slot4_duration = 0 }
+				set_variable = { global.krai_slot4_player_set = 0 }
+				set_variable = { global.krai_slot4_cancel = 0 }
+				krai_cfx_apply_slots = yes
+			}
+		}
+	}
+}
+
+# ============ 02 每国 cfx 因子合成（country scope） ============
+# 调用点：krai_apply_country_modifiers 开头（krai_effects.txt 防御归一之后）。
+# 产出：krai_tmp_cfx_<cat>（country 变量，持久，L2 表格可读）。
+# 命名冲突 4 预设 + 2wk 在此按参与域判定；槽位 4 预设走 03 的
+# var-scope 双通道（锚点自比较无合法写法，见文件头）。
+krai_cfx_compute_factors = {
+	set_variable = { krai_tmp_cfx_named_land = 1.0 }
+	set_variable = { krai_tmp_cfx_named_air = 1.0 }
+	set_variable = { krai_tmp_cfx_named_naval = 1.0 }
+	set_variable = { krai_tmp_cfx_named_production = 1.0 }
+	set_variable = { krai_tmp_cfx_named_research = 1.0 }
+	set_variable = { krai_tmp_cfx_named_manpower = 1.0 }
+	set_variable = { krai_tmp_cfx_named_cost = 1.0 }
+	# ---- 2wk（参与域 = KRAI 管辖国且在战，较 L2 显示域宽，登记单 §不对称）----
+	if = {
+		limit = {
+			krai_is_relevant_country = yes
+			has_war = yes
+			NOT = { check_variable = { global.krai_cfx_2wk_jump = 0 } }
+		}
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2wk_land_coef add = -1 multiply = global.krai_cfx_2wk_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_land = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2wk_air_coef add = -1 multiply = global.krai_cfx_2wk_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_air = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2wk_naval_coef add = -1 multiply = global.krai_cfx_2wk_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_naval = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2wk_production_coef add = -1 multiply = global.krai_cfx_2wk_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_production = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2wk_research_coef add = -1 multiply = global.krai_cfx_2wk_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_research = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2wk_manpower_coef add = -1 multiply = global.krai_cfx_2wk_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_manpower = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2wk_cost_coef add = -1 multiply = global.krai_cfx_2wk_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_cost = krai_cfx_e }
+	}
+	# ---- 2acw（USA 本体或 USA 交战对方；hit 门控同曲线引擎）----
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_2acw_hit > 0 }
+			NOT = { check_variable = { global.krai_cfx_2acw_jump = 0 } }
+			OR = {
+				original_tag = USA
+				has_war_with = USA
+			}
+		}
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2acw_land_coef add = -1 multiply = global.krai_cfx_2acw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_land = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2acw_air_coef add = -1 multiply = global.krai_cfx_2acw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_air = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2acw_naval_coef add = -1 multiply = global.krai_cfx_2acw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_naval = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2acw_production_coef add = -1 multiply = global.krai_cfx_2acw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_production = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2acw_research_coef add = -1 multiply = global.krai_cfx_2acw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_research = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2acw_manpower_coef add = -1 multiply = global.krai_cfx_2acw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_manpower = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_2acw_cost_coef add = -1 multiply = global.krai_cfx_2acw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_cost = krai_cfx_e }
+	}
+	# ---- geaw（JAP/FNG vs CHI/QIE/LEP/GEA 参与集并集）----
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_geaw_hit > 0 }
+			NOT = { check_variable = { global.krai_cfx_geaw_jump = 0 } }
+			OR = {
+				original_tag = JAP
+				original_tag = FNG
+				original_tag = CHI
+				original_tag = QIE
+				original_tag = LEP
+				original_tag = GEA
+			}
+		}
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_geaw_land_coef add = -1 multiply = global.krai_cfx_geaw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_land = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_geaw_air_coef add = -1 multiply = global.krai_cfx_geaw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_air = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_geaw_naval_coef add = -1 multiply = global.krai_cfx_geaw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_naval = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_geaw_production_coef add = -1 multiply = global.krai_cfx_geaw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_production = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_geaw_research_coef add = -1 multiply = global.krai_cfx_geaw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_research = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_geaw_manpower_coef add = -1 multiply = global.krai_cfx_geaw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_manpower = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_geaw_cost_coef add = -1 multiply = global.krai_cfx_geaw_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_cost = krai_cfx_e }
+	}
+	# ---- cairo_pact（TUR/EGY/SAU 参与集）----
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_cairo_pact_hit > 0 }
+			NOT = { check_variable = { global.krai_cfx_cairo_pact_jump = 0 } }
+			OR = {
+				original_tag = TUR
+				original_tag = EGY
+				original_tag = SAU
+			}
+		}
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_cairo_pact_land_coef add = -1 multiply = global.krai_cfx_cairo_pact_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_land = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_cairo_pact_air_coef add = -1 multiply = global.krai_cfx_cairo_pact_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_air = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_cairo_pact_naval_coef add = -1 multiply = global.krai_cfx_cairo_pact_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_naval = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_cairo_pact_production_coef add = -1 multiply = global.krai_cfx_cairo_pact_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_production = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_cairo_pact_research_coef add = -1 multiply = global.krai_cfx_cairo_pact_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_research = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_cairo_pact_manpower_coef add = -1 multiply = global.krai_cfx_cairo_pact_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_manpower = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_cairo_pact_cost_coef add = -1 multiply = global.krai_cfx_cairo_pact_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_cost = krai_cfx_e }
+	}
+	# ---- india_unification（HIN/PRF/RAJ 参与集）----
+	if = {
+		limit = {
+			check_variable = { global.krai_conflict_india_unification_hit > 0 }
+			NOT = { check_variable = { global.krai_cfx_india_unification_jump = 0 } }
+			OR = {
+				original_tag = HIN
+				original_tag = PRF
+				original_tag = RAJ
+			}
+		}
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_india_unification_land_coef add = -1 multiply = global.krai_cfx_india_unification_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_land = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_india_unification_air_coef add = -1 multiply = global.krai_cfx_india_unification_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_air = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_india_unification_naval_coef add = -1 multiply = global.krai_cfx_india_unification_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_naval = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_india_unification_production_coef add = -1 multiply = global.krai_cfx_india_unification_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_production = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_india_unification_research_coef add = -1 multiply = global.krai_cfx_india_unification_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_research = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_india_unification_manpower_coef add = -1 multiply = global.krai_cfx_india_unification_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_manpower = krai_cfx_e }
+		set_variable = { krai_cfx_e = { value = global.krai_cfx_india_unification_cost_coef add = -1 multiply = global.krai_cfx_india_unification_jump add = 1 } }
+		multiply_variable = { krai_tmp_cfx_named_cost = krai_cfx_e }
+	}
+	# ---- 合并：named × slot（slot 因子 >0 守卫防清零，见文件头）----
+	set_variable = { krai_tmp_cfx_land = krai_tmp_cfx_named_land }
+	if = { limit = { check_variable = { krai_tmp_cfx_slot_land > 0 } } multiply_variable = { krai_tmp_cfx_land = krai_tmp_cfx_slot_land } }
+	set_variable = { krai_tmp_cfx_air = krai_tmp_cfx_named_air }
+	if = { limit = { check_variable = { krai_tmp_cfx_slot_air > 0 } } multiply_variable = { krai_tmp_cfx_air = krai_tmp_cfx_slot_air } }
+	set_variable = { krai_tmp_cfx_naval = krai_tmp_cfx_named_naval }
+	if = { limit = { check_variable = { krai_tmp_cfx_slot_naval > 0 } } multiply_variable = { krai_tmp_cfx_naval = krai_tmp_cfx_slot_naval } }
+	set_variable = { krai_tmp_cfx_production = krai_tmp_cfx_named_production }
+	if = { limit = { check_variable = { krai_tmp_cfx_slot_production > 0 } } multiply_variable = { krai_tmp_cfx_production = krai_tmp_cfx_slot_production } }
+	set_variable = { krai_tmp_cfx_research = krai_tmp_cfx_named_research }
+	if = { limit = { check_variable = { krai_tmp_cfx_slot_research > 0 } } multiply_variable = { krai_tmp_cfx_research = krai_tmp_cfx_slot_research } }
+	set_variable = { krai_tmp_cfx_manpower = krai_tmp_cfx_named_manpower }
+	if = { limit = { check_variable = { krai_tmp_cfx_slot_manpower > 0 } } multiply_variable = { krai_tmp_cfx_manpower = krai_tmp_cfx_slot_manpower } }
+	set_variable = { krai_tmp_cfx_cost = krai_tmp_cfx_named_cost }
+	if = { limit = { check_variable = { krai_tmp_cfx_slot_cost > 0 } } multiply_variable = { krai_tmp_cfx_cost = krai_tmp_cfx_slot_cost } }
+}
+
+# ============ 03 槽位 cfx 因子落地（global scope） ============
+# 调用点：krai_ui_init（初始化）+ UI ③ [应用]/换锚点/释放按钮（低频）。
+# 结构：every_country 归一（含新释放国，防未定义）→ 每槽
+#   var:锚点 scope（锚点本体）+ every_enemy_country（交战对方）双通道。
+# 槽休眠/自动释放不自动重算（登记单 §槽休眠；手动释放走 UI 按钮会调用本效果）。
+krai_cfx_apply_slots = {
+	every_country = {
+		set_variable = { krai_tmp_cfx_slot_land = 1.0 }
+		set_variable = { krai_tmp_cfx_slot_air = 1.0 }
+		set_variable = { krai_tmp_cfx_slot_naval = 1.0 }
+		set_variable = { krai_tmp_cfx_slot_production = 1.0 }
+		set_variable = { krai_tmp_cfx_slot_research = 1.0 }
+		set_variable = { krai_tmp_cfx_slot_manpower = 1.0 }
+		set_variable = { krai_tmp_cfx_slot_cost = 1.0 }
+	}
+	# ---- 槽位 1 ----
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot1_tag = 0 } }
+			country_exists = global.krai_slot1_tag
+			NOT = { check_variable = { global.krai_cfx_slot1_jump = 0 } }
+		}
+		var:global.krai_slot1_tag = {
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_land_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_land = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_air_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_air = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_naval_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_naval = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_production_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_production = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_research_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_research = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_manpower_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_manpower = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_cost_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_cost = krai_cfx_e }
+			every_enemy_country = {
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_land_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_land = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_air_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_air = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_naval_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_naval = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_production_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_production = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_research_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_research = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_manpower_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_manpower = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot1_cost_coef add = -1 multiply = global.krai_cfx_slot1_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_cost = krai_cfx_e }
+			}
+		}
+	}
+	# ---- 槽位 2 ----
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot2_tag = 0 } }
+			country_exists = global.krai_slot2_tag
+			NOT = { check_variable = { global.krai_cfx_slot2_jump = 0 } }
+		}
+		var:global.krai_slot2_tag = {
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_land_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_land = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_air_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_air = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_naval_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_naval = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_production_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_production = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_research_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_research = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_manpower_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_manpower = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_cost_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_cost = krai_cfx_e }
+			every_enemy_country = {
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_land_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_land = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_air_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_air = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_naval_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_naval = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_production_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_production = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_research_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_research = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_manpower_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_manpower = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot2_cost_coef add = -1 multiply = global.krai_cfx_slot2_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_cost = krai_cfx_e }
+			}
+		}
+	}
+	# ---- 槽位 3 ----
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot3_tag = 0 } }
+			country_exists = global.krai_slot3_tag
+			NOT = { check_variable = { global.krai_cfx_slot3_jump = 0 } }
+		}
+		var:global.krai_slot3_tag = {
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_land_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_land = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_air_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_air = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_naval_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_naval = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_production_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_production = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_research_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_research = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_manpower_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_manpower = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_cost_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_cost = krai_cfx_e }
+			every_enemy_country = {
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_land_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_land = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_air_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_air = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_naval_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_naval = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_production_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_production = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_research_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_research = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_manpower_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_manpower = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot3_cost_coef add = -1 multiply = global.krai_cfx_slot3_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_cost = krai_cfx_e }
+			}
+		}
+	}
+	# ---- 槽位 4 ----
+	if = {
+		limit = {
+			NOT = { check_variable = { global.krai_slot4_tag = 0 } }
+			country_exists = global.krai_slot4_tag
+			NOT = { check_variable = { global.krai_cfx_slot4_jump = 0 } }
+		}
+		var:global.krai_slot4_tag = {
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_land_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_land = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_air_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_air = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_naval_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_naval = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_production_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_production = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_research_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_research = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_manpower_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_manpower = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_cost_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_cost = krai_cfx_e }
+			every_enemy_country = {
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_land_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_land = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_air_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_air = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_naval_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_naval = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_production_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_production = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_research_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_research = krai_cfx_e }
+				set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_manpower_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+				multiply_variable = { krai_tmp_cfx_slot_manpower = krai_cfx_e }
+			set_variable = { krai_cfx_e = { value = global.krai_cfx_slot4_cost_coef add = -1 multiply = global.krai_cfx_slot4_jump add = 1 } }
+			multiply_variable = { krai_tmp_cfx_slot_cost = krai_cfx_e }
+			}
+		}
+	}
+}
+
+# ============ 07 L2 行数组重建（global scope；效果域构建） ============
+# 产出：持久全局数组 global.krai_ux_row_list（国家引用），供
+#   krai_scripted_gui.txt 的 dynamic_lists（array = global.krai_ux_row_list）
+#   逐行渲染。KR 00_alerts.txt faction_joining_alerts 同款全实证链：
+#   add_to_array = { global.X = THIS }（on_actions:2125）→
+#   array = global.X + change_scope + country_scope_entry_container
+#   （scripted_guis 00_alerts.txt:13）。
+# 不用「triggers 块内 every_country」：triggers 块官方仅实证
+#   临时变量/数组 + if/else（wiki Scripted_GUI_modding §7.1；
+#   KR germany_mitteleuopa.txt:364），every_country 在该上下文
+#   无 vanilla/KR 先例 → 行数组持久化，构建移效果域。
+# 重建时机：ui_init（初始）+ scheduler 顶部（每日新鲜度）+
+#   L1 切换 / 排序 / 筛选 / 槽位换锚点 / 释放（scripted_gui effects 调用）。
+# 顺序语义：主要国先行 = 两遍插入序（sort=1 先插主要国）；
+#   filter=1 仅主要国；A/B 分组 = A 侧全部先于 B 侧。
+# 已登记简化（登记单）：行集合非每 tick 重建（每日 + 控件点击）；
+#   阵亡国家行可残留至下次重建（≤1 天，行渲染自愈）。
+krai_ux_rebuild_rows = {
+	clear_array = global.krai_ux_row_list
+	# ---- sel 1：2wk（A = 帝国公约集团 / B = 第三国际集团）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 1 } }
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					krai_is_ger_bloc = yes
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				krai_is_ger_bloc = yes
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					krai_is_int_bloc = yes
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				krai_is_int_bloc = yes
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+	# ---- sel 2：2acw（hit 门控；A = USA / B = USA 交战对方）----
+	if = {
+		limit = {
+			check_variable = { global.krai_ui_selected_conflict = 2 }
+			check_variable = { global.krai_conflict_2acw_hit > 0 }
+		}
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					original_tag = USA
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				original_tag = USA
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					has_war_with = USA
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				has_war_with = USA
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+	# ---- sel 3：geaw（A = JAP/FNG / B = CHI/QIE/LEP/GEA）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 3 } }
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					OR = {
+						original_tag = JAP
+						original_tag = FNG
+					}
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = JAP
+					original_tag = FNG
+				}
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					OR = {
+						original_tag = CHI
+						original_tag = QIE
+						original_tag = LEP
+						original_tag = GEA
+					}
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = CHI
+					original_tag = QIE
+					original_tag = LEP
+					original_tag = GEA
+				}
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+	# ---- sel 4：cairo_pact（A = TUR / B = EGY/SAU）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 4 } }
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					original_tag = TUR
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				original_tag = TUR
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					OR = {
+						original_tag = EGY
+						original_tag = SAU
+					}
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = EGY
+					original_tag = SAU
+				}
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+	# ---- sel 5：india_unification（A = HIN / B = PRF/RAJ）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 5 } }
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					original_tag = HIN
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				original_tag = HIN
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = { check_variable = { global.krai_ui_sort_mode = 1 } }
+			every_country = {
+				limit = {
+					OR = {
+						original_tag = PRF
+						original_tag = RAJ
+					}
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				OR = {
+					original_tag = PRF
+					original_tag = RAJ
+				}
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+	# ---- sel 6：槽位 1（A = 锚点 / B = 锚点交战对方；tag=0 守卫）----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 6 } }
+		if = {
+			limit = {
+				check_variable = { global.krai_ui_sort_mode = 1 }
+				NOT = { check_variable = { global.krai_slot1_tag = 0 } }
+			}
+			every_country = {
+				limit = {
+					check_variable = { global.krai_slot1_tag = THIS }
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				check_variable = { global.krai_slot1_tag = THIS }
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_ui_sort_mode = 1 }
+				NOT = { check_variable = { global.krai_slot1_tag = 0 } }
+			}
+			every_country = {
+				limit = {
+					has_war_with = var:global.krai_slot1_tag
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				NOT = { check_variable = { global.krai_slot1_tag = 0 } }
+				has_war_with = var:global.krai_slot1_tag
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+	# ---- sel 7：槽位 2 ----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 7 } }
+		if = {
+			limit = {
+				check_variable = { global.krai_ui_sort_mode = 1 }
+				NOT = { check_variable = { global.krai_slot2_tag = 0 } }
+			}
+			every_country = {
+				limit = {
+					check_variable = { global.krai_slot2_tag = THIS }
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				check_variable = { global.krai_slot2_tag = THIS }
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_ui_sort_mode = 1 }
+				NOT = { check_variable = { global.krai_slot2_tag = 0 } }
+			}
+			every_country = {
+				limit = {
+					has_war_with = var:global.krai_slot2_tag
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				NOT = { check_variable = { global.krai_slot2_tag = 0 } }
+				has_war_with = var:global.krai_slot2_tag
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+	# ---- sel 8：槽位 3 ----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 8 } }
+		if = {
+			limit = {
+				check_variable = { global.krai_ui_sort_mode = 1 }
+				NOT = { check_variable = { global.krai_slot3_tag = 0 } }
+			}
+			every_country = {
+				limit = {
+					check_variable = { global.krai_slot3_tag = THIS }
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				check_variable = { global.krai_slot3_tag = THIS }
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_ui_sort_mode = 1 }
+				NOT = { check_variable = { global.krai_slot3_tag = 0 } }
+			}
+			every_country = {
+				limit = {
+					has_war_with = var:global.krai_slot3_tag
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				NOT = { check_variable = { global.krai_slot3_tag = 0 } }
+				has_war_with = var:global.krai_slot3_tag
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+	# ---- sel 9：槽位 4 ----
+	if = {
+		limit = { check_variable = { global.krai_ui_selected_conflict = 9 } }
+		if = {
+			limit = {
+				check_variable = { global.krai_ui_sort_mode = 1 }
+				NOT = { check_variable = { global.krai_slot4_tag = 0 } }
+			}
+			every_country = {
+				limit = {
+					check_variable = { global.krai_slot4_tag = THIS }
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				check_variable = { global.krai_slot4_tag = THIS }
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+		if = {
+			limit = {
+				check_variable = { global.krai_ui_sort_mode = 1 }
+				NOT = { check_variable = { global.krai_slot4_tag = 0 } }
+			}
+			every_country = {
+				limit = {
+					has_war_with = var:global.krai_slot4_tag
+					is_major = yes
+				}
+				add_to_array = { global.krai_ux_row_list = THIS }
+			}
+		}
+		every_country = {
+			limit = {
+				NOT = { check_variable = { global.krai_slot4_tag = 0 } }
+				has_war_with = var:global.krai_slot4_tag
+				OR = { check_variable = { global.krai_ui_sort_mode = 0 } NOT = { is_major = yes } }
+				OR = { check_variable = { global.krai_ui_country_filter = 0 } is_major = yes }
+			}
+			add_to_array = { global.krai_ux_row_list = THIS }
+		}
+	}
+}

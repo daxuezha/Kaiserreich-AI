@@ -1,0 +1,215 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 军事通行权互给（I20，ch16 §2 全部内容）
+# 文件：common/scripted_effects/krai_milaccess.txt
+##############################################################################
+# 用途：
+#   参战国对「有共同敌国且互相不敌对」的国家对自动互给军通（R3 裁决 5/6，
+#   _agent_buffer/04_R3裁决记录.md §二）。事件钩（on_war/on_join_faction，
+#   接线在 krai_on_actions_r3.txt）保「参战瞬间」体验，月度扫撞（04，I24
+#   接调度器）保最终一致（≤30 天延迟）。撤销只针对本脚本授出的军通对
+#   （krai_ma_pair@<对方> 国级变量登记，最小内存），引擎/玩家手动授的不碰。
+#
+# 本文件 effect 全名清单（4 个；01/02 由 krai_on_actions_r3.txt 按名锁定，
+#   04 为 I24 调度器接线预留入口——与 I21 krai_aid_monthly_scan 同模式）：
+#   01 krai_milaccess_on_war            [P0] on_war 入口（THIS = 新参战国）
+#   02 krai_milaccess_on_join_faction   [P0] on_join_faction 入口（THIS = 入阵营国）
+#   03 krai_milaccess_country_scan      [P0] 单国核心扫（撤销 pass + 授予 pass）
+#   04 krai_milaccess_monthly_scan      [P0] 月度扫撞入口（间隔
+#       global.krai_interval_milaccess，默认 30 天，ch16 §2.3；I24 接线）
+#
+# 调用方（本文件不定义任何 on_action / 调度步骤，接线权在 I24）：
+#   · common/on_actions/krai_on_actions_r3.txt（I20 同步交付）：
+#       on_war → 01；on_join_faction → 02。
+#   · common/scripted_effects/krai_scheduler.txt（I24 增步）→ 04：
+#       counter = global.krai_counter_milaccess（I24 初始化为 0），
+#       间隔变量 global.krai_interval_milaccess（I24 初始化为 30）+
+#       eff/钳位沿用既有 krai_eff_interval_* 模式。
+#
+# 规则（ch16 §2 条件表 + R3 裁决 5/6）：
+#   授予（候选对 X↔Y 全满足才互授）：C1 共同敌国 / C2 互相不敌对 /
+#     C3 双向无 wargoal / C4 不同阵营（同阵营引擎自动互给，跳过）/
+#     C5 双向均未授（幂等；任一方向已存在即整对跳过，不干预引擎既有）。
+#   撤销（任一满足即撤整对）：共同敌国消失 / 互相开战 / 任一方向存在
+#     wargoal；载体 diplomatic_relation active=no（KR 布达佩斯条约链先例：
+#     00_useful_scripted_effects.txt，持方 scope 执行，撤前 has_military_
+#     access_to 守卫）。
+#   范围：只处理主要国对（ch16 §2.5，is_major 过滤）；玩家一视同仁，无
+#     is_ai 豁免（R3 裁决 5，ch16 §2.6 旧稿的玩家豁免按裁决作废）。
+#
+# 内存登记（最小内存原则）：
+#   授出方 G 的国级变量 krai_ma_pair@<受方 tag> = 1 表示「G 授给对方的
+#   军通是本脚本授的」；整对互授时双侧各记一条；撤销时双侧清零。
+#   @SCOPE 动态变量名 vanilla 实证（ROM_scripted_effects.txt:8
+#   claim_strength_@PREV；WTT_china_political_power_struggle.txt:426
+#   set_variable = { xxx_@FROM = ... }）。
+#   已知泄漏：对方被吞并后授方 @<死 tag> 记录残留（一个空变量，无行为
+#   影响；引擎无数组迭代 API 可枚举清理，接受，见报告_I20.md 遗留 1）。
+#
+# 语法核实（官方文档实查 + vanilla/KR 实证，全部写法有据）：
+#   · give_military_access：effects 文档 4588；vanilla BEL.txt:4148 等。
+#   · gives_military_access_to：triggers 文档 3030（C5 授方侧查询）。
+#   · has_military_access_to：triggers 文档 4244（撤销守卫，KR 先例配套）。
+#   · diplomatic_relation：effects 文档 3565；KR 00_useful_scripted_
+#     effects.txt（has_military_access_to = PREV 过滤 + 持方执行
+#     active=no——R3 裁决 6 主动撤销的先例）。
+#   · has_war_with / has_war / is_major / is_in_faction_with：
+#     triggers 文档 5100 / 5073 / 5959 / 5773。
+#   · has_wargoal_against：triggers 文档 5134（任务书写法 has_war_goal_with
+#     不存在于文档；改用设计稿 ch16 §2.1 C3 原定的 has_wargoal_against，
+#     见报告_I20.md「写法替换」）。
+#   · any_enemy_country：triggers 文档 1429（C1：迭代候选国敌国，对照
+#     event_target 宿主国）。
+#   · every_country：effects 文档 3841；every_other_country：4057
+#     （排除自身，防自授）。
+#   · save_global_event_target_as：effects 文档 6506；event_target: 引用
+#     vanilla 大量实证（anti_japan_infiltration.txt:102 等）。
+#   · 嵌套 scope 回指 `PREV = { <trigger/effect> = PREV }`：vanilla
+#     AUS.txt:562（limit 内）同构；本文件 PREV = { give_military_access =
+#     PREV } / PREV = { has_wargoal_against = PREV } 同式。
+#   · check_variable / set_variable：既有五文件通用；未设变量按 0 读。
+#
+# 裁决对齐：
+#   · R3 裁决 5：玩家一视同仁——玩家国领土同样可被自动借道，不做豁免。
+#   · R3 裁决 6 + 事实 1/2：on_war + on_join_faction 为主钩子；
+#     on_war_relation_added 仅登记不依赖（ROOT/FROM 语义未证实，不用）。
+#   · 红线：不动 KR 既有外交事件给军通逻辑（C5 整对跳过 + 只撤自登记对，
+#     本机制只做增量互给）。
+##############################################################################
+
+# 01 on_war 入口：THIS = 新进入战争状态的国家（vanilla 00_on_actions.txt:4924
+#    同构；主要国快速过滤，非主要国零成本退出）
+krai_milaccess_on_war = {
+	if = {
+		limit = {
+			is_major = yes
+		}
+		krai_milaccess_country_scan = yes
+	}
+}
+
+# 02 on_join_faction 入口：THIS = 加入阵营的国家（入战路径补漏，ch16 §2.3；
+#    是否覆盖全部入战路径未证实——月度扫撞兜底，失效仅延迟 ≤30 天）
+krai_milaccess_on_join_faction = {
+	if = {
+		limit = {
+			is_major = yes
+		}
+		krai_milaccess_country_scan = yes
+	}
+}
+
+# 03 单国核心扫：THIS = X（被扫国）。撤销 pass 全量处理 X 相关的脚本登记对；
+#    授予 pass 仅 X 参战时运行（C1 需有敌国）。X 非主要国整体空转
+#    （授予/登记只发生在主要国对之间，无记录可处理）。
+krai_milaccess_country_scan = {
+	if = {
+		limit = {
+			is_major = yes
+		}
+
+		# 宿主国存全局事件目标：嵌套迭代内（any_enemy_country 会重绑 PREV）
+		# 回指宿主用；每次扫重写，脚本同步执行无竞态。
+		save_global_event_target_as = krai_ma_host
+
+		# ---- 撤销 pass：枚举 Y，双侧任一存在登记记录即进入三条件评估 ----
+		every_other_country = {
+			limit = {
+				OR = {
+					# Y 侧记录：Y 授出、X 持有（Y.krai_ma_pair@X）
+					check_variable = { krai_ma_pair@PREV > 0 }
+					# X 侧记录：X 授出、Y 持有（X.krai_ma_pair@Y）
+					PREV = { check_variable = { krai_ma_pair@PREV > 0 } }
+				}
+			}
+			# 撤销三条件（R3 裁决 6，任一满足撤整对）
+			if = {
+				limit = {
+					OR = {
+						# ① 共同敌国消失（X 或 Y 任一转为和平必然命中）
+						NOT = { any_enemy_country = { has_war_with = event_target:krai_ma_host } }
+						# ② 互相开战
+						has_war_with = PREV
+						# ③ Y 对 X 存在 wargoal
+						has_wargoal_against = PREV
+						# ③' X 对 Y 存在 wargoal
+						PREV = { has_wargoal_against = PREV }
+					}
+				}
+			# 撤 Y 持有的军通（X 授出）：持方 scope 执行 + 撤前守卫
+			# （KR 00_useful_scripted_effects.txt 同构；R5-C 勘误：THIS=Y、
+			# PREV=X，原注两块方向标反）
+				if = {
+					limit = {
+						has_military_access_to = PREV
+					}
+					diplomatic_relation = {
+						country = PREV
+						relation = military_access
+						active = no
+					}
+				}
+				# 撤 X 持有的军通（Y 授出）：同上，X 侧执行
+				if = {
+					limit = {
+						PREV = { has_military_access_to = PREV }
+					}
+					PREV = {
+						diplomatic_relation = {
+							country = PREV
+							relation = military_access
+							active = no
+						}
+					}
+				}
+				# 清双侧登记记录（变量置 0 = 未登记；未设变量同按 0 读）
+				set_variable = { krai_ma_pair@PREV = 0 }
+				PREV = { set_variable = { krai_ma_pair@PREV = 0 } }
+				log = "KRAI-I20 milaccess: pair revoked at [This.GetName]"
+			}
+		}
+
+		# ---- 授予 pass：X 参战才有共同敌国可言（C1 前置闸门）----
+		if = {
+			limit = {
+				has_war = yes
+			}
+			every_other_country = {
+				limit = {
+					is_major = yes
+					has_war = yes
+					# C1 共同敌国：Y 的敌国中存在与 X 交战者
+					any_enemy_country = { has_war_with = event_target:krai_ma_host }
+					# C2 互相不敌对
+					NOT = { has_war_with = PREV }
+					# C3 双向无 wargoal
+					NOT = { has_wargoal_against = PREV }
+					NOT = { PREV = { has_wargoal_against = PREV } }
+					# C4 同阵营跳过（引擎自动互给，R3 裁决 6；实测缺失再放开）
+					NOT = { is_in_faction_with = PREV }
+					# C5 双向均未授才整对互授（任一方向已存在 → 引擎/玩家的事，不碰）
+					NOT = { gives_military_access_to = PREV }
+					NOT = { PREV = { gives_military_access_to = PREV } }
+				}
+				# Y→X 授 + Y 侧登记（Y 授出、X 持有）
+				give_military_access = PREV
+				set_variable = { krai_ma_pair@PREV = 1 }
+				# X→Y 授 + X 侧登记（X 授出、Y 持有）
+				PREV = { give_military_access = PREV }
+				PREV = { set_variable = { krai_ma_pair@PREV = 1 } }
+				log = "KRAI-I20 milaccess: pair granted at [This.GetName]"
+			}
+		}
+	}
+}
+
+# 04 月度扫撞入口（ch16 §2.3 慢路径）：全量重扫所有主要国，补事件钩漏网
+#    组合；即使全部事件钩失效，军通互给最多延迟 30 天（双保险语义）。
+#    I24 接线：调度器新增一步，间隔 global.krai_interval_milaccess（默认 30）。
+krai_milaccess_monthly_scan = {
+	every_country = {
+		limit = {
+			is_major = yes
+		}
+		krai_milaccess_country_scan = yes
+	}
+}

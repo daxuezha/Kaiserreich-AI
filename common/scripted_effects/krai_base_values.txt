@@ -1,0 +1,365 @@
+##############################################################################
+# KRAI 2WK Narrative AI - 基准值初始化链（krai_v_* 变量基准值表）
+# 文件：common/scripted_effects/krai_base_values.txt（I3b，ch09 §3/§4）
+##############################################################################
+# 用途：
+#   把 ch08 各表（及 ch03 模板）的基准值展开为 krai_v_<语义>_<项> 变量的
+#   初始化 effect——I6 的 krai_compute_coefficients（定义于
+#   krai_effects.txt）的输入表。本文件只做「设基准值」这一件事：
+#     · 全部 effect 均为纯 set_variable 清单，无任何判定/循环/阶段逻辑；
+#     · 不写剧本系数、强度乘数、参数系数、自动补偿（I6 的职责）。
+#
+# 裁决依据（Q1）：档位由变量承载 → 基准值进变量，系数链在变量上连乘。
+# 系数链（GLOSSARY）：最终值 = 基准 × 剧本 × 强度乘数 × 自动补偿
+# （参数系数默认 1.0，为强度层细粒度扩展）；单条 clamp 绝对值 ≤ 0.30（I6）。
+#
+# 调用契约（I6 必读）：
+#   1. I6 按国计算时：先按该国当前分支调用对应 krai_base_*（基准值写入
+#      该国 scope 变量），再乘系数链，clamp 后 add_dynamic_modifier
+#      （变更值不需要先移除 modifier——add 对已存在 modifier 是刷新
+#      不是叠加，ch03 §3.7.5 Q-F1）。
+#   2. 【全量赋值规则】每个 krai_base_* 都全量设置本语义类的全部变量
+#      （不适用项显式置 0）——防两层泄漏：
+#      a) `?默认值` 兜底在非目标国漏加成（如东欧缓冲 phase 1-2 不得经
+#         默认值拿到 krai_v_defend_def 的 FRA 基准 0.12）；
+#      b) 变量按国持久化，上一分支残留值跨刷新泄漏到下一分支。
+#      I6 若绕过本文件自行赋值，也必须遵守本规则。
+#   3. 分支选择权在 I6：阶段推进、参战状态（RUS mobilize 两式）、
+#      顺风/逆风（GER/FRA/RUS phase 3 分支）由 I6 判定后选用对应 effect；
+#      phase 4「基准值按阶段系数加重」（ch08 各表）走 I6 的阶段系数，
+#      本文件不设 phase 4 变体表。
+#   4. 共享表：krai_base_entente_*（协约国各成员共用，I6 逐国调用）、
+#      krai_base_east_buffer_*（东欧缓冲 UKR/BAT/POL/BLR/LIT 共用）、
+#      krai_base_fatigue（全阵营战后基准 = GER，ch08 §10「疲惫：同 GER」）、
+#      krai_base_total_war / krai_base_levee（ch03 模板基准，
+#      无 ch08 国家表，供 I6 对任意国家调用）。
+#   5. 小国（ITA/SIC/SPA/AUS/HUN 等 ch08 §8「按 minor 处理」）无基准表：
+#      I6 可复用共享表或自行赋值（数值待 I18 调优），仍受规则 2 约束。
+#
+# 本文件 effect 全名清单（共 23 个，全为 COUNTRY scope 纯赋值）：
+#   krai_base_GER_blitz / krai_base_GER_attrition
+#   krai_base_GER_overstretch / krai_base_GER_laststand
+#   krai_base_FRA_defend / krai_base_FRA_peoples_war
+#   krai_base_FRA_counter / krai_base_FRA_laststand
+#   krai_base_ENG_supremacy_p1 / krai_base_ENG_supremacy_p2
+#   krai_base_ENG_counter / krai_base_ENG_defend
+#   krai_base_RUS_mobilize_neutral / krai_base_RUS_mobilize_atwar
+#   krai_base_RUS_counter / krai_base_RUS_deepland
+#   krai_base_entente_supremacy / krai_base_entente_counter
+#   krai_base_east_buffer_defend_early / krai_base_east_buffer_defend_late
+#   krai_base_fatigue / krai_base_total_war / krai_base_levee
+# 命名空间保留：krai_base_* 前缀为本文件独占，I6 的 krai_effects.txt
+# 不得定义同名 effect。
+##############################################################################
+
+# ============ 德国 GER（ch08 §1.2） ============
+
+# GER phase 1 闪击基准（= krai_dm_blitz 默认值表，ch03 §3.1 完整定义）
+krai_base_GER_blitz = {
+	set_variable = { krai_v_blitz_bt = 0.12 }
+	set_variable = { krai_v_blitz_speed = 0.10 }
+	set_variable = { krai_v_blitz_plan = 0.15 }
+	set_variable = { krai_v_blitz_coord = 0.05 }
+	set_variable = { krai_v_blitz_orgmove = -0.12 }
+	set_variable = { krai_v_blitz_fuel = 0.25 }
+	set_variable = { krai_v_blitz_supply = 0.12 }
+}
+
+# GER phase 2 消耗基准（ch08 §1.2：补给 +0.15、损耗 +0.05、
+# 组织（行军组织损耗）+0.05、堑壕 +1 级）
+krai_base_GER_attrition = {
+	set_variable = { krai_v_attrition_supply = 0.15 }
+	set_variable = { krai_v_attrition_wear = 0.05 }
+	set_variable = { krai_v_attrition_orgloss = 0.05 }
+	set_variable = { krai_v_attrition_dig = 1 }
+}
+
+# GER phase 3 顺风 过度扩张基准（ch03 §3.2 模板 + ch08 §1.2：
+# 补给 0.18、抵抗 0.03、征兵 -0.10、厌战 -0.08 为 GER 行值；
+# 「民工 +0.10」= 消费品负担 cg 0.10；atk/bt/attr/orgloss 为模板默认）
+krai_base_GER_overstretch = {
+	set_variable = { krai_v_overstretch_atk = -0.10 }
+	set_variable = { krai_v_overstretch_bt = -0.08 }
+	set_variable = { krai_v_overstretch_supply = 0.18 }
+	set_variable = { krai_v_overstretch_attr = 0.05 }
+	set_variable = { krai_v_overstretch_orgloss = 0.10 }
+	set_variable = { krai_v_overstretch_resist = 0.03 }
+	set_variable = { krai_v_overstretch_cg = 0.10 }
+	set_variable = { krai_v_overstretch_consc = -0.10 }
+	set_variable = { krai_v_overstretch_ws = -0.08 }
+}
+
+# GER phase 3 逆风 背水一战基准（ch08 §1.2：核心防御 +0.15、堑壕 +2 级、
+# 人力 +2000/周、油 -0.35（油耗 +0.35 代价解读）、训练 -0.25（时长 +25% 代价）；
+# 士气/征兵/民工项为 FRA 变体字段，GER 不适用置 0）
+krai_base_GER_laststand = {
+	set_variable = { krai_v_laststand_def = 0.15 }
+	set_variable = { krai_v_laststand_dig = 2 }
+	set_variable = { krai_v_laststand_weekly = 2000 }
+	set_variable = { krai_v_laststand_morale = 0 }
+	set_variable = { krai_v_laststand_consc = 0 }
+	set_variable = { krai_v_laststand_civ = 0 }
+	set_variable = { krai_v_laststand_fuel = 0.35 }
+	set_variable = { krai_v_laststand_train = 0.25 }
+}
+
+# ============ 法国 FRA（ch08 §2.2） ============
+
+# FRA phase 1 防御基准（核心防御 +0.12、堑壕 +2 级、动员 +0.15、
+# 补员 +0.10；代价民工 -0.06）= krai_dm_defend 默认值表
+krai_base_FRA_defend = {
+	set_variable = { krai_v_defend_def = 0.12 }
+	set_variable = { krai_v_defend_dig = 2 }
+	set_variable = { krai_v_defend_mobil = 0.15 }
+	set_variable = { krai_v_defend_reinforce = 0.10 }
+	set_variable = { krai_v_defend_civ = -0.06 }
+}
+
+# FRA phase 2 人民战争基准（人力 +1500/周、士气 +0.10、抵抗 +0.02、
+# 堑壕 +1 级；cg 0.05 为 ch03 规则 R1 代价补齐项，ch08 未列，自拟移交 I18）
+krai_base_FRA_peoples_war = {
+	set_variable = { krai_v_peoples_war_weekly = 1500 }
+	set_variable = { krai_v_peoples_war_morale = 0.10 }
+	set_variable = { krai_v_peoples_war_resist = 0.02 }
+	set_variable = { krai_v_peoples_war_dig = 1 }
+	set_variable = { krai_v_peoples_war_cg = 0.05 }
+}
+
+# FRA phase 3 顺风 反攻基准（突破 +0.10、攻击 +0.08、计划 +0.10、
+# 机动 +0.06；代价补给 +0.12；多路 4 项不适用置 0）
+krai_base_FRA_counter = {
+	set_variable = { krai_v_counter_bt = 0.10 }
+	set_variable = { krai_v_counter_atk = 0.08 }
+	set_variable = { krai_v_counter_plan = 0.10 }
+	set_variable = { krai_v_counter_speed = 0.06 }
+	set_variable = { krai_v_counter_supply = 0.12 }
+	set_variable = { krai_v_counter_invasion_prep = 0 }
+	set_variable = { krai_v_counter_invasion_cap = 0 }
+	set_variable = { krai_v_counter_consc = 0 }
+	set_variable = { krai_v_counter_civ = 0 }
+}
+
+# FRA phase 3 逆风 背水一战基准（核心防御 +0.18、士气 +0.15、
+# 征兵 +0.15、人力 +2500/周；代价民工 -0.10；堕壕/油/训练为 GER 变体
+# 字段，FRA 不适用置 0——ch08 §2.2 未列）
+krai_base_FRA_laststand = {
+	set_variable = { krai_v_laststand_def = 0.18 }
+	set_variable = { krai_v_laststand_dig = 0 }
+	set_variable = { krai_v_laststand_weekly = 2500 }
+	set_variable = { krai_v_laststand_morale = 0.15 }
+	set_variable = { krai_v_laststand_consc = 0.15 }
+	set_variable = { krai_v_laststand_civ = -0.10 }
+	set_variable = { krai_v_laststand_fuel = 0 }
+	set_variable = { krai_v_laststand_train = 0 }
+}
+
+# ============ 英国 ENG（ch08 §3.2/§3.4） ============
+
+# ENG phase 1 制海+制空混合基准（海军组织 +0.10、海侦 +0.10、
+# 空中任务效率 +0.08、「反登陆」→ naval_invasion_penalty = -0.10
+# （KR 实证量级 GER ideas:2560；注意 token 语义为己方登陆惩罚减免，
+# 与 ch08「反登陆」字面有出入，数值移交 I18/叙事确认）；其余字段置 0
+krai_base_ENG_supremacy_p1 = {
+	set_variable = { krai_v_supremacy_nv_org = 0.10 }
+	set_variable = { krai_v_supremacy_nv_dmg = 0 }
+	set_variable = { krai_v_supremacy_nv_coord = 0 }
+	set_variable = { krai_v_supremacy_nv_det = 0.10 }
+	set_variable = { krai_v_supremacy_nv_screen = 0 }
+	set_variable = { krai_v_supremacy_nv_dockyard = 0 }
+	set_variable = { krai_v_supremacy_nv_prep = 0 }
+	set_variable = { krai_v_supremacy_nv_plan = 0 }
+	set_variable = { krai_v_supremacy_nv_civ = 0 }
+	set_variable = { krai_v_supremacy_nv_invasion_penalty = -0.10 }
+	set_variable = { krai_v_supremacy_air_atk = 0 }
+	set_variable = { krai_v_supremacy_air_agi = 0 }
+	set_variable = { krai_v_supremacy_air_mission = 0.08 }
+	set_variable = { krai_v_supremacy_air_sup = 0 }
+	set_variable = { krai_v_supremacy_air_fuel = 0 }
+	set_variable = { krai_v_supremacy_air_acc = 0 }
+}
+
+# ENG phase 2 制海加重基准（海军伤害 +0.10、协调 +0.10、屏护效率 +0.05；
+# phase 1 的制空字段不再沿用，置 0）
+krai_base_ENG_supremacy_p2 = {
+	set_variable = { krai_v_supremacy_nv_org = 0 }
+	set_variable = { krai_v_supremacy_nv_dmg = 0.10 }
+	set_variable = { krai_v_supremacy_nv_coord = 0.10 }
+	set_variable = { krai_v_supremacy_nv_det = 0 }
+	set_variable = { krai_v_supremacy_nv_screen = 0.05 }
+	set_variable = { krai_v_supremacy_nv_dockyard = 0 }
+	set_variable = { krai_v_supremacy_nv_prep = 0 }
+	set_variable = { krai_v_supremacy_nv_plan = 0 }
+	set_variable = { krai_v_supremacy_nv_civ = 0 }
+	set_variable = { krai_v_supremacy_nv_invasion_penalty = 0 }
+	set_variable = { krai_v_supremacy_air_atk = 0 }
+	set_variable = { krai_v_supremacy_air_agi = 0 }
+	set_variable = { krai_v_supremacy_air_mission = 0 }
+	set_variable = { krai_v_supremacy_air_sup = 0 }
+	set_variable = { krai_v_supremacy_air_fuel = 0 }
+	set_variable = { krai_v_supremacy_air_acc = 0 }
+}
+
+# ENG phase 3+ 顺风 反攻·远征基准（登陆准备 -8 天、登陆上限 +10
+# （ch08 只写「登陆上限」未给数值，自拟：vanilla DEN 同类 spirit 先例 5，
+# 跨海远征取 10，移交 I18）、陆战攻击 +0.08；代价补给 +0.12
+# （R1 补齐项，与 FRA 反攻同值，自拟移交 I18）；陆上机动 4 项置 0）
+krai_base_ENG_counter = {
+	set_variable = { krai_v_counter_bt = 0 }
+	set_variable = { krai_v_counter_atk = 0.08 }
+	set_variable = { krai_v_counter_plan = 0 }
+	set_variable = { krai_v_counter_speed = 0 }
+	set_variable = { krai_v_counter_supply = 0.12 }
+	set_variable = { krai_v_counter_invasion_prep = -8 }
+	set_variable = { krai_v_counter_invasion_cap = 10 }
+	set_variable = { krai_v_counter_consc = 0 }
+	set_variable = { krai_v_counter_civ = 0 }
+}
+
+# ENG phase 3+ 逆风 本土防卫基准（ch08 §3.4 只写「本土防卫基准」未给数值
+# → 沿用 ch08 唯一防御基准表 = FRA 防御基准，移交 I18 调优）
+krai_base_ENG_defend = {
+	set_variable = { krai_v_defend_def = 0.12 }
+	set_variable = { krai_v_defend_dig = 2 }
+	set_variable = { krai_v_defend_mobil = 0.15 }
+	set_variable = { krai_v_defend_reinforce = 0.10 }
+	set_variable = { krai_v_defend_civ = -0.06 }
+}
+
+# ============ 俄罗斯 RUS（ch08 §4.2） ============
+
+# RUS phase 0-1 动员·观望基准（工业 +0.08、科研 +0.05；
+# 参战代价 2 项不适用置 0）
+krai_base_RUS_mobilize_neutral = {
+	set_variable = { krai_v_mobilize_civ = 0.08 }
+	set_variable = { krai_v_mobilize_research = 0.05 }
+	set_variable = { krai_v_mobilize_train = 0 }
+	set_variable = { krai_v_mobilize_cg = 0 }
+}
+
+# RUS phase 2 动员·参战基准（工业 +0.10、科研 +0.06；
+# 代价：训练时长 +0.15、消费品 +0.06）
+krai_base_RUS_mobilize_atwar = {
+	set_variable = { krai_v_mobilize_civ = 0.10 }
+	set_variable = { krai_v_mobilize_research = 0.06 }
+	set_variable = { krai_v_mobilize_train = 0.15 }
+	set_variable = { krai_v_mobilize_cg = 0.06 }
+}
+
+# RUS phase 3 顺风 反攻·西进基准（突破 +0.10、攻击 +0.08、计划 +0.10；
+# 代价补给 +0.15；机动/多路 5 项置 0）
+krai_base_RUS_counter = {
+	set_variable = { krai_v_counter_bt = 0.10 }
+	set_variable = { krai_v_counter_atk = 0.08 }
+	set_variable = { krai_v_counter_plan = 0.10 }
+	set_variable = { krai_v_counter_speed = 0 }
+	set_variable = { krai_v_counter_supply = 0.15 }
+	set_variable = { krai_v_counter_invasion_prep = 0 }
+	set_variable = { krai_v_counter_invasion_cap = 0 }
+	set_variable = { krai_v_counter_consc = 0 }
+	set_variable = { krai_v_counter_civ = 0 }
+}
+
+# RUS phase 3 逆风 纵深基准（核心防御 +0.15、堑壕 +2 级、人力 +1500/周、
+# 补给消耗 -0.15、损耗 -0.10；代价：民工 -0.08、科研 -0.10）
+krai_base_RUS_deepland = {
+	set_variable = { krai_v_deepland_def = 0.15 }
+	set_variable = { krai_v_deepland_dig = 2 }
+	set_variable = { krai_v_deepland_weekly = 1500 }
+	set_variable = { krai_v_deepland_supply = -0.15 }
+	set_variable = { krai_v_deepland_attr = -0.10 }
+	set_variable = { krai_v_deepland_civ = -0.08 }
+	set_variable = { krai_v_deepland_research = -0.10 }
+}
+
+# ============ 协约国 共享基准（ch08 §5.2；IMP/NFA/AST/SAF 等成员，
+# I6 对每个命中 krai_is_ent_bloc 的国家逐国调用本表） ============
+
+# 协约国 phase 0-2 制海·观望基准（海军 +0.10、登陆准备 -5 天、
+# 计划 +0.05、民工 +0.05；ch08 §5.2「海军」泛指 → 取海军组织 nv_org，
+# 与 ENG p1 同字段口径；其余字段置 0）
+krai_base_entente_supremacy = {
+	set_variable = { krai_v_supremacy_nv_org = 0.10 }
+	set_variable = { krai_v_supremacy_nv_dmg = 0 }
+	set_variable = { krai_v_supremacy_nv_coord = 0 }
+	set_variable = { krai_v_supremacy_nv_det = 0 }
+	set_variable = { krai_v_supremacy_nv_screen = 0 }
+	set_variable = { krai_v_supremacy_nv_dockyard = 0 }
+	set_variable = { krai_v_supremacy_nv_prep = -5 }
+	set_variable = { krai_v_supremacy_nv_plan = 0.05 }
+	set_variable = { krai_v_supremacy_nv_civ = 0.05 }
+	set_variable = { krai_v_supremacy_nv_invasion_penalty = 0 }
+	set_variable = { krai_v_supremacy_air_atk = 0 }
+	set_variable = { krai_v_supremacy_air_agi = 0 }
+	set_variable = { krai_v_supremacy_air_mission = 0 }
+	set_variable = { krai_v_supremacy_air_sup = 0 }
+	set_variable = { krai_v_supremacy_air_fuel = 0 }
+	set_variable = { krai_v_supremacy_air_acc = 0 }
+}
+
+# 协约国 phase 3+ 反攻·收复基准（登陆准备 -8 天、收复攻击 +0.12、
+# 征兵 +0.10、工业 +0.05；代价补给 +0.12（R1 补齐项，与 ENG 远征同值，
+# 自拟移交 I18）；陆上机动 3 项 + 登陆上限置 0）
+krai_base_entente_counter = {
+	set_variable = { krai_v_counter_bt = 0 }
+	set_variable = { krai_v_counter_atk = 0.12 }
+	set_variable = { krai_v_counter_plan = 0 }
+	set_variable = { krai_v_counter_speed = 0 }
+	set_variable = { krai_v_counter_supply = 0.12 }
+	set_variable = { krai_v_counter_invasion_prep = -8 }
+	set_variable = { krai_v_counter_invasion_cap = 0 }
+	set_variable = { krai_v_counter_consc = 0.10 }
+	set_variable = { krai_v_counter_civ = 0.05 }
+}
+
+# ============ 东欧缓冲 共享基准（ch08 §7.2；UKR/BAT/POL/BLR/LIT，
+# I6 对每个命中 krai_is_east_buffer 的国家逐国调用本表；
+# Q10：全阶段只允许 krai_dm_defend 防御类，禁止一切进攻/扩张类） ============
+
+# 东欧缓冲 phase 1-2 防线加固基准（堑壕 +1 级，仅此一项；
+# 其余防御字段显式置 0——防默认值兜底漏加成，见全量赋值规则）
+krai_base_east_buffer_defend_early = {
+	set_variable = { krai_v_defend_def = 0 }
+	set_variable = { krai_v_defend_dig = 1 }
+	set_variable = { krai_v_defend_mobil = 0 }
+	set_variable = { krai_v_defend_reinforce = 0 }
+	set_variable = { krai_v_defend_civ = 0 }
+}
+
+# 东欧缓冲 phase >=3 国土防卫基准（核心防御 +0.15；
+# 州级地块加成由 I4 州级修正承担，不在此表；其余字段置 0）
+krai_base_east_buffer_defend_late = {
+	set_variable = { krai_v_defend_def = 0.15 }
+	set_variable = { krai_v_defend_dig = 0 }
+	set_variable = { krai_v_defend_mobil = 0 }
+	set_variable = { krai_v_defend_reinforce = 0 }
+	set_variable = { krai_v_defend_civ = 0 }
+}
+
+# ============ 通用基准（无国家归属，任意国家可调用） ============
+
+# 战后疲惫基准（GER 基准，ch08 §10 全阵营「疲惫：同 GER」：
+# 厌战 -0.25、征兵 -0.15）= krai_dm_fatigue 默认值表
+krai_base_fatigue = {
+	set_variable = { krai_v_fatigue_ws = -0.25 }
+	set_variable = { krai_v_fatigue_consc = -0.15 }
+}
+
+# 总体战基准（ch03 §3.5 模板默认值，无 ch08 国家表）= krai_dm_total_war 默认值表
+krai_base_total_war = {
+	set_variable = { krai_v_total_war_civ = 0.10 }
+	set_variable = { krai_v_total_war_maxeff = 0.08 }
+	set_variable = { krai_v_total_war_effgain = 0.15 }
+	set_variable = { krai_v_total_war_build = 0.10 }
+	set_variable = { krai_v_total_war_cg = 0.08 }
+	set_variable = { krai_v_total_war_pop = -0.05 }
+}
+
+# 大规模征兵基准（ch03 §3.6 模板默认值，无 ch08 国家表）= krai_dm_levee 默认值表
+krai_base_levee = {
+	set_variable = { krai_v_levee_pop = 0.15 }
+	set_variable = { krai_v_levee_consc = 0.10 }
+	set_variable = { krai_v_levee_weekly = 1500 }
+	set_variable = { krai_v_levee_mobil = 0.15 }
+	set_variable = { krai_v_levee_civ = -0.05 }
+	set_variable = { krai_v_levee_stab = -0.03 }
+}

@@ -1,0 +1,41 @@
+# KRAI 2WK Narrative AI - Player Console Decisions（退役壳；R6-W2D 2026-11-30）
+# ============================================================================
+# R6-W2D UX 重构：常驻决议归零（KRAI_UX整改方案_v20.md S2；验收「常驻决议
+# 数 = 0」）。原 38 项决议（配置入口 / 面板开关 / 剧本切换 ×4 / 强制结局 ×3 /
+# 阶段推进 / 手动重置 / 立即重算 / 强度 ×3 / 间隔预设 ×17 / 削弱杠杆 ×4 /
+# 展示类 ×4）全部由三段式控制台取代：
+#   逻辑 = common/scripted_guis/krai_scripted_gui.txt（icon + console）
+#   界面 = interface/krai_war_status.gui
+#   支撑 = common/scripted_effects/krai_cfx.txt（krai_ui_init / cfx 链）
+#           common/scripted_localisation/krai_scripted_loc.txt（defined_text）
+#
+# 功能对应（旧决议 → 新控制台入口）：
+#   krai_toggle_panel              → 悬浮图标窗 krai_ux_icon_window
+#                                     （global.krai_ui_panel_on，krai_cfx.txt:44）
+#   krai_set_scn_free/default/
+#   gerwin/intwin                  → L3 ② 剧本组 4 按钮（先写
+#                                     global.krai_scenario_next 再
+#                                     krai_set_scenario，I6b 契约原样）
+#   krai_force_ger/int/none        → L3 ② 强制结局组 + 取消强制
+#                                     （krai_enforce_ending / cancel_forced_ending）
+#   krai_set_int_0/1/2             → L3 ① 强度 3 按钮（krai_set_intensity_mult）
+#   krai_set_interval_*（17）      → L3 ① 间隔步进器 11 个
+#                                     （krai_clamp_intervals →
+#                                      krai_recalc_eff_intervals 链原样）
+#   krai_toggle_weakening          → L3 ① 削弱开关（if/else 翻转原样）
+#   krai_set_weakening_gate_*      → L3 ① 门槛步进（7/14/30 三档循环）
+#   krai_phase_advance             → L3 ② 阶段推进（phase +1 +
+#                                     krai_phase_changed 旗标，守卫原样）
+#   krai_manual_reset              → L3 ④ RESET（krai_manual_reset 效果已内联
+#                                     krai_cancel_forced_ending 与
+#                                     scenario_forced 复位，krai_effects.txt:448/456）
+#   krai_force_refresh             → L3 ④ RECALC（krai_on_intervention）
+#   展示类（config_panel / status_display / mp_disclaimer /
+#   interval_fixed_note）          → Tooltip 化（帮助 = krai_ux_help_button；
+#                                     MP 免责声明并入其 tooltip）
+#
+# 本文件保留为注释空壳（不删除）：维持 check.py S7 文件名前缀契约与归档链。
+# 分类已同步清空（categories/krai_categories.txt 同为退役壳）。
+# 旧变量 global.krai_panel_on 随本退役移除初始化（krai_effects.txt 01 节），
+# 新 UI 状态变量全集见 _agent_buffer/07_变量契约变更登记_R6.md。
+# ============================================================================

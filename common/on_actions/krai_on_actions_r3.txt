@@ -1,0 +1,51 @@
+# KRAI 2WK Narrative AI - On Actions R3（军通参战瞬间钩子 + 冲突引擎接线；I20 + I22）
+# ============================================================================
+# 接线契约见 _agent_buffer/impl/报告_I20.md（军通）与 报告_I22.md（冲突）；
+# on_action 名经官方 common/on_actions/_documentation.md（2024-11 版）白名单核对：
+#   on_war（Diplomacy/War 区）/ on_join_faction（Faction 区）
+#   / on_startup（Game 区）。
+# on_actions 跨文件合并执行（ch02 §7.5.9），与 krai_on_actions.txt 及
+# KR 同名钩子共存拼接，不覆盖。同一 on_X 块内多条 effect 按序执行
+# （on_war 先军通后冲突登记）。效果本体：
+#   军通 = scripted_effects/krai_milaccess.txt（I20）
+#   冲突 = scripted_effects/krai_conflicts.txt（I22 同步交付）
+# I24 集成（已执行）：on_daily_GER 双计数器（月扫 30 天 / 周曲线 7 天）
+# 已收编为 krai_scheduler.txt 步骤 12/13（Q3 红线：on_daily 唯一调度），
+# 本文件对应块已删除；间隔变量 krai_interval_conflict/_curve 与计数器
+# 归 krai_conflicts_init（on_startup 幂等初始化）。
+# ============================================================================
+
+on_actions = {
+
+	# ---- I20：参战瞬间（快路径）：当前 scope = 进入战争状态的国家
+	# （vanilla 00_on_actions.txt:4924 同构）→ 军通互给评估；
+	# I22 追加：冲突预设登记（13 锚点 tag 门控在效果内部）
+	on_war = {
+		effect = {
+			krai_milaccess_on_war = yes
+		}
+		effect = {
+			krai_conflicts_register = yes
+		}
+	}
+
+	# ---- I20：加入阵营（入战路径补漏，ch16 §2.3）：当前 scope = 加入阵营
+	# 的国家 → 军通互给评估（是否覆盖全部入战路径未证实，月度扫撞兜底）；
+	# I22 追加：同上冲突登记
+	on_join_faction = {
+		effect = {
+			krai_milaccess_on_join_faction = yes
+		}
+		effect = {
+			krai_conflicts_register = yes
+		}
+	}
+
+	# ---- I22：初始化（幂等守卫在 krai_conflicts_init 内部：间隔默认值
+	#      + 初次检测；与 krai_init_variables 各自独立幂等）----
+	on_startup = {
+		effect = {
+			krai_conflicts_init = yes
+		}
+	}
+}
