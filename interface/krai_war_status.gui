@@ -60,12 +60,17 @@ guiTypes = {
 
 	# ================================================================
 	# 悬浮图标窗（收起态；可见性 = scripted_gui visible 门控）
+	# R7 修复：补 origo = upper_right（ROM_diplomacy.gui 同款写法）。
+	#   缺省 origo = 元素左上角 → 左上角对齐父窗右上锚点，
+	#   77px 宽窗口横跨 [W-6, W+71]，71/77 像素出屏不可见。
+	#   加 origo 后右上角对齐：元素右缘 = W-6，可见。
 	# ================================================================
 	containerWindowType = {
 		name = "krai_ux_icon_window"
 		position = { x = -6 y = 170 }
 		size = { width = 77 height = 77 }
 		orientation = upper_right
+		origo = upper_right
 
 		background = {
 			name = "Background"
@@ -83,12 +88,17 @@ guiTypes = {
 
 	# ================================================================
 	# 主控台（900×640）
+	# R7 修复：补 origo = center（achievements_window 同款写法）。
+	#   缺省 origo = 元素左上角 → 左上角对齐屏幕中心，
+	#   整窗向右下偏移 (+450, +320)，1920×1080 下底部裁剪。
+	#   加 origo 后窗口中心对齐屏幕中心，position 0,0 = 正中。
 	# ================================================================
 	containerWindowType = {
 		name = "krai_ux_console_window"
 		position = { x = 0 y = 0 }
 		size = { width = 900 height = 640 }
 		orientation = center
+		origo = center
 
 		moveable = yes
 		click_to_front = yes
